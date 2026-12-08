@@ -31,11 +31,16 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       - name: 儲存資料（供下次比較增減、避免重複推播）
+        continue-on-error: true
         run: |
           git config user.name "tw-watch"
           git config user.email "tw-watch@users.noreply.github.com"
           git add data.json
-          git diff --cached --quiet || (git commit -m "update data" && git push)
+          if ! git diff --cached --quiet; then
+            git commit -m "update data"
+            git pull --rebase origin main
+            git push
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
