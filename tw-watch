@@ -38,8 +38,10 @@ jobs:
           git add data.json
           if ! git diff --cached --quiet; then
             git commit -m "update data"
-            git pull --rebase origin main
-            git push
+            for i in 1 2 3; do
+              git pull --rebase -X theirs origin main && git push && break
+              sleep 5
+            done
           fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
