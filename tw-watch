@@ -1,0 +1,1226 @@
+{
+  "actions_url": "",
+  "page_title": "台股・美股每日新聞摘要",
+  "etf_dir": "etf",
+  "etf_names": {"00981a": "主動統一台股增長", "00403a": "主動統一升級50", "00406a": "主動中信台灣收益"}
+}
+
+# 台股・美股每日自動更新網頁 + Telegram 推播
+
+每天台北時間 07:00、15:00、21:00 自動：
+1. 抓資料：三大法人（上市／上櫃）、融資融券、期交所三大法人期貨（大台／小台／微台／個股期貨）與未平倉日增減、臺指選擇權 Put/Call、美股指數、台股與美股新聞，以及 32 檔追蹤股的重大訊息、月營收、季報、新聞。
+2. 產生網頁 `site/index.html`，發布到 GitHub Pages（網址固定，開啟就是最新資料；每個區塊的「重新整理」按鈕會重新載入）。
+3. 有新的重大訊息／月營收／季報／個股新聞時，推播到 Telegram（可不設定，只更新網頁）。
+
+ETF 持股（00981A、00403A、00406A）沒有穩定的免費 API：把每日 CSV 放進 `etf/` 資料夾，檔名 `00981a-20261203.csv`，commit 後會自動重新產生網頁。
+
+## 一、本機先測試（Python 3.9+）
+```bash
+pip install -r requirements.txt
+python tw_watch.py --selftest      # 逐一測試資料源，✅/❌
+python tw_watch.py --dry-run       # 抓資料、產生 site/index.html，Telegram 只印出
+```
+- 有 ❌ 的項目，把整段輸出貼給我，我幫你修端點或欄位（程式開頭的設定集中在 `sources.py` 的 `EP`）。
+- `python tw_watch.py --discover 重大訊息` 可列出官方 OpenAPI 的端點名稱。
+- 用瀏覽器打開 `site/index.html` 看結果。
+
+## 二、上線（GitHub，免費）
+1. 建立 GitHub repo，把整個資料夾（含 `.github/workflows/watch.yml`）放上去。
+2. repo → Settings → Pages → Source 選 **GitHub Actions**。
+3. （要 Telegram 才做）Settings → Secrets and variables → Actions 新增 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`。
+   取得方式：Telegram 找 @BotFather 傳 `/newbot` 拿 token；對機器人說句話後開 `https://api.telegram.org/bot<token>/getUpdates` 找 `chat` 的 `id`。
+4. 本機先跑一次 `python tw_watch.py --init`，把產生的 `data.json` 一起 commit（避免第一天洗版推播）。
+5. Actions 頁面按 **Run workflow** 試跑。網址通常是 `https://<帳號>.github.io/<repo>/`。
+6. 想要頁面上出現「立即更新資料」按鈕：把 `config.json` 的 `actions_url` 填成 `https://github.com/<帳號>/<repo>/actions/workflows/watch.yml`（點進去按 Run workflow）。
+
+## 注意
+- **網頁是公開網址**（GitHub Pages）。私人 repo 的 Pages 需付費方案；網站內容含你的追蹤清單與 ETF 持股，介意的話請改在自己的電腦或主機執行，只看 `site/index.html`。
+- **開發環境無法連網，端點與欄位未實測**：證交所／櫃買／期交所的網址與欄位名稱依記憶整理，櫃買（上櫃）網址最不確定。取不到的區塊會顯示「這次沒取得資料」並附官方連結，不會讓整個網頁壞掉。請先跑 `--selftest`。
+- 融券金額多數來源沒有提供，會顯示「—」。
+- 年報不在公開 API，3～4 月每週一會提醒你去公開資訊觀測站查。
+- GitHub 排程可能延遲數分鐘。資料僅為整理，非投資建議。
+
+"""把 data.json 轉成靜態網頁 site/index.html。"""
+import csv, glob, html, os, re
+from datetime import datetime
+
+E = lambda x: html.escape(str(x), quote=False)
+
+CSS = """
+:root{--bg:#f6f8fb;--surface:#fff;--ink:#16202e;--muted:#5b6778;--line:#dde3ec;--link:#0b5cad;--up:#c8322d;--dn:#1a8a4a;--head:#e9eef5;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root{--bg:#10161f;--surface:#171f2b;--ink:#e6ebf2;--muted:#9aa6b6;--line:#2b3646;--link:#7db4f0;--up:#ff7a73;--dn:#5fd08a;--head:#202a39}}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 "Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:1.6rem;margin:8px 0 4px}.meta{color:var(--muted);font-size:.85rem;margin:0 0 14px}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+nav a{padding:4px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);text-decoration:none;font-size:.85rem}
+h2{font-size:1.15rem;margin:32px 0 10px;padding-left:10px;border-left:4px solid var(--up)}
+h3{font-size:1rem;margin:20px 0 8px}
+.wrap{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
+table{border-collapse:collapse;width:100%;min-width:560px}
+th,td{text-align:left;vertical-align:top;padding:8px 12px;border-bottom:1px solid var(--line)}
+th{background:var(--head);font-weight:500;font-size:.85rem;color:var(--muted)}tr:last-child td{border-bottom:0}
+td.n,th.n{text-align:right;white-space:nowrap}.up{color:var(--up);font-weight:500}.dn{color:var(--dn);font-weight:500}
+a{color:var(--link)}ul{margin:6px 0;padding-left:20px;color:var(--muted);font-size:.9rem}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px}
+.btn{font:inherit;font-size:.85rem;padding:5px 14px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);cursor:pointer;text-decoration:none}
+.btn.primary{background:var(--link);border-color:var(--link);color:var(--bg)}
+.small{font-size:.85rem;color:var(--muted)}.cell li{margin:0 0 4px;color:var(--ink);font-size:.88rem}.cell ul{padding-left:16px;margin:0}
+footer{margin-top:32px;color:var(--muted);font-size:.8rem}
+"""
+
+
+def yi(v):
+    return "—" if v is None else f"{v/1e8:,.2f}"
+
+
+def sgn(v, fmt="{:,.0f}"):
+    if v is None:
+        return "—"
+    return ("+" if v > 0 else "") + fmt.format(v)
+
+
+def cls(v):
+    return "" if not v else ("up" if v > 0 else "dn")
+
+
+def roc_md(d):
+    d = str(d)
+    return f"{d[-4:-2]}/{d[-2:]}" if len(d) >= 6 else d
+
+
+class Page:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.parts = []
+
+    def add(self, s):
+        self.parts.append(s)
+
+    def bar(self, label="此區"):
+        act = self.cfg.get("actions_url")
+        b = f"<div class='bar'><button class='btn primary' onclick='location.reload()'>重新整理{E(label)}</button>"
+        if act:
+            b += f"<a class='btn' href='{E(act)}' target='_blank' rel='noopener'>立即更新資料（開啟 Actions → Run workflow）</a>"
+        return b + "</div>"
+
+    def table(self, head, rows, nums=()):
+        h = "".join(f"<th class='n'>{E(x)}</th>" if i in nums else f"<th>{E(x)}</th>" for i, x in enumerate(head))
+        out = f"<div class='wrap'><table><thead><tr>{h}</tr></thead><tbody>"
+        for r in rows:
+            out += "<tr>" + "".join(c if c.startswith("<td") else f"<td>{c}</td>" for c in r) + "</tr>"
+        return out + "</tbody></table></div>"
+
+
+def td(v, n=True, c=""):
+    return f"<td class='{'n ' if n else ''}{c}'>{v}</td>"
+
+
+def missing(name, link):
+    return f"<p class='small'>{E(name)}：這次沒取得資料，請至 <a href='{E(link)}'>官方網站</a> 查看。</p>"
+
+
+def render_market(pg, d):
+    m = d.get("market", {})
+    pg.add("<h2 id='chip'>籌碼與期貨</h2>" + pg.bar("籌碼與期貨"))
+    # 三大法人
+    pg.add("<h3>三大法人買賣超金額（億元）</h3>")
+    names = ["外資及陸資", "投信", "自營商(自行買賣)", "自營商(避險)", "自營商", "外資自營商", "合計"]
+    tw, tp = m.get("twse_inst"), m.get("tpex_inst")
+    if tw or tp:
+        rows = []
+        for n in names:
+            a = (tw or {}).get("data", {}).get(n)
+            b = (tp or {}).get("data", {}).get(n)
+            if not a and not b:
+                continue
+            rows.append([n, td(yi(a and a["buy"])), td(yi(a and a["sell"])), td(sgn(a and a["net"] and a["net"] / 1e8, "{:,.2f}"), c=cls(a and a["net"])),
+                         td(yi(b and b["buy"])), td(yi(b and b["sell"])), td(sgn(b and b["net"] and b["net"] / 1e8, "{:,.2f}"), c=cls(b and b["net"]))])
+        pg.add(pg.table(["身份別", "上市買進", "上市賣出", "上市買賣超", "上櫃買進", "上櫃賣出", "上櫃買賣超"], rows, nums=range(1, 7)))
+        pg.add(f"<p class='small'>上市資料日 {E((tw or {}).get('date', '—'))}；上櫃資料日 {E((tp or {}).get('date', '—'))}</p>")
+    else:
+        pg.add(missing("三大法人", "https://www.twse.com.tw/zh/trading/foreign/bfi82u.html"))
+    # 融資融券
+    pg.add("<h3>融資融券增減（張數、金額）</h3>")
+    mt, mp = m.get("twse_margin"), m.get("tpex_margin")
+    if mt or mp:
+        rows = []
+        for label, k, ch, amt in (("融資餘額（張）", "margin_lots", "margin_lots_chg", False), ("融資餘額（億元）", "margin_amt", "margin_amt_chg", True),
+                                   ("融券餘額（張）", "short_lots", "short_lots_chg", False), ("融券餘額（億元）", "short_amt", "short_amt_chg", True)):
+            cells = [label]
+            have = False
+            for src in (mt, mp):
+                dd = (src or {}).get("data", {})
+                if k in dd:
+                    have = True
+                    cells.append(td(yi(dd[k]) if amt else f"{dd[k]:,.0f}"))
+                    c = dd.get(ch)
+                    cells.append(td(sgn(c / 1e8 if amt and c is not None else c, "{:,.2f}" if amt else "{:,.0f}"), c=cls(c)))
+                else:
+                    cells += [td("—"), td("—")]
+            if have:
+                rows.append(cells)
+        pg.add(pg.table(["項目", "上市餘額", "上市增減", "上櫃餘額", "上櫃增減"], rows, nums=range(1, 5)))
+        pg.add(f"<p class='small'>上市資料日 {E((mt or {}).get('date', '—'))}；上櫃資料日 {E((mp or {}).get('date', '—'))}。「—」代表來源沒有提供該欄位。</p>")
+    else:
+        pg.add(missing("融資融券", "https://www.twse.com.tw/zh/trading/exchange/MI_MARGN.html"))
+    # 期貨
+    fut = d.get("futures")
+    pg.add("<h3>期交所三大法人期貨（口數）</h3>")
+    if fut:
+        rows = []
+        for r in fut["rows"]:
+            rows.append([E(r["prod"]), E(r["role"]), td(f"{r['tl']:,.0f}"), td(f"{r['ts']:,.0f}"), td(sgn(r["tn"]), c=cls(r["tn"])),
+                         td(f"{r['ol']:,.0f}"), td(f"{r['os']:,.0f}"), td(sgn(r["on"]), c=cls(r["on"])), td(sgn(r["chg"]), c=cls(r["chg"]))])
+        pg.add(pg.table(["契約", "身份別", "當日多方", "當日空方", "當日淨額", "未平倉多方", "未平倉空方", "未平倉淨額", "淨額日增減"], rows, nums=range(2, 9)))
+        pg.add(f"<p class='small'>資料日 {E(fut['date'])}；日增減對照 {E(fut.get('prev') or '—')}。大台 1 口 = 小台 4 口 = 微台 20 口。<a href='https://www.taifex.com.tw/cht/3/futContractsDate'>期交所來源</a></p>")
+    else:
+        pg.add(missing("期貨三大法人", "https://www.taifex.com.tw/cht/3/futContractsDate"))
+    # 選擇權
+    pc = d.get("pc")
+    pg.add("<h3>臺指選擇權 Put/Call 比</h3>")
+    if pc:
+        def delta(a, b):
+            return "—" if a is None or b is None else sgn(a - b, "{:,.2f}")
+        rows = [["成交量比率 %", td(f"{pc['vr']:,.2f}"), td(delta(pc["vr"], pc.get("prev_vol_ratio")))],
+                ["未平倉量比率 %", td(f"{pc['oi']:,.2f}"), td(delta(pc["oi"], pc.get("prev_oi_ratio")))],
+                ["賣權／買權成交量", td(f"{pc['pv']:,.0f} / {pc['cv']:,.0f}"), td("—")],
+                ["賣權／買權未平倉", td(f"{pc['po']:,.0f} / {pc['co']:,.0f}"), td("—")]]
+        pg.add(pg.table(["項目", pc["date"], "較前一日"], rows, nums=(1, 2)))
+    else:
+        pg.add(missing("Put/Call 比", "https://www.taifex.com.tw/cht/3/pcRatio"))
+
+
+def render_us(pg, d):
+    pg.add("<h2 id='us'>美股與市場新聞</h2>" + pg.bar("美股與新聞"))
+    us = d.get("us") or []
+    if us:
+        rows = [[E(u["name"]), td(f"{u['close']:,.2f}"), td(sgn(u["chg"], "{:,.2f}"), c=cls(u["chg"])), td(sgn(u["pct"], "{:,.2f}") + "%", c=cls(u["pct"])), E(u["date"])] for u in us]
+        pg.add(pg.table(["指數", "收盤", "漲跌", "漲跌幅", "日期"], rows, nums=(1, 2, 3)))
+    else:
+        pg.add(missing("美股指數", "https://stooq.com/"))
+    for title, key in (("台股新聞", "tw_news"), ("美股新聞", "us_news")):
+        items = d.get(key) or []
+        pg.add(f"<h3>{title}（近 26 小時）</h3>")
+        if items:
+            pg.add("<ul>" + "".join(f"<li><a href='{E(i['link'])}'>{E(i['title'])}</a></li>" for i in items[:8]) + "</ul>")
+        else:
+            pg.add("<p class='small'>這次沒取得新聞。</p>")
+
+
+def render_watch(pg, d, watch):
+    rev, inc = d.get("revenue", {}), d.get("income", {})
+    mats, news = d.get("material", []), d.get("news", {})
+    for gi, (cat, stocks) in enumerate(watch.items()):
+        pg.add(f"<h2 id='w{gi}'>追蹤清單：{E(cat)}</h2>" + pg.bar(cat))
+        rows = []
+        for c, name in stocks.items():
+            r, i = rev.get(c), inc.get(c)
+            rc = "—"
+            if r and r.get("cur") is not None:
+                rc = (f"{E(r['ym'])}<br>{r['cur']/1e5:,.2f} 億<br><span class='{cls(r.get('yoy'))}'>年增 {sgn(r.get('yoy'), '{:,.1f}')}%</span>"
+                      f"<br><span class='small'>累計年增 {sgn(r.get('accyoy'), '{:,.1f}')}%</span>")
+            ic = "—"
+            if i and i.get("eps") is not None:
+                ic = f"{E(i['year'])}Q{E(i['season'])}<br>EPS {i['eps']:,.2f} 元"
+            ms = [m for m in mats if m["code"] == c][:4]
+            mc = "<ul class='cell'>" + "".join(f"<li>{roc_md(m['date'])} {E(m['subject'])}</li>" for m in ms) + "</ul>" if ms else "—"
+            ns = (news.get(c) or [])[:3]
+            nc = "<ul class='cell'>" + "".join(f"<li><a href='{E(n['link'])}'>{E(n['title'])}</a></li>" for n in ns) + "</ul>" if ns else "—"
+            rows.append([f"<b>{E(c)}</b> {E(name)}", f"<td>{rc}</td>", f"<td>{ic}</td>", f"<td class='cell'>{mc}</td>", f"<td class='cell'>{nc}</td>"])
+        pg.add(pg.table(["個股", "最新月營收", "最新季報", "重大訊息（近 14 天）", "新聞（近 3 天）"], rows))
+    pg.add("<p class='small'>年報不在公開 API，請至 <a href='https://mops.twse.com.tw/'>公開資訊觀測站</a> 查詢；金額依證交所資料換算。</p>")
+
+
+def _isstock(n):
+    return bool(re.search(r"\((\d{4})\)$", n))
+
+
+def _split(n):
+    m = re.match(r"(.*)\((.*)\)$", n)
+    return (m.group(2), m.group(1)) if m else ("", n)
+
+
+def parse_etf_csv(path):
+    raw = open(path, "rb").read()
+    for enc in ("utf-8-sig", "cp950"):
+        try:
+            t = raw.decode(enc)
+            break
+        except Exception:
+            continue
+    rows = []
+    for r in csv.reader(t.splitlines()[2:]):
+        if r:
+            rows.append([re.sub(r'^="?|"$', "", c) for c in r])
+    return rows
+
+
+def render_etf(pg, cfg):
+    pg.add("<h2 id='etf'>主動式 ETF 持股變動（前 20 大）</h2>" + pg.bar("ETF"))
+    d = cfg.get("etf_dir", "etf")
+    base = os.path.dirname(os.path.abspath(__file__))
+    d = d if os.path.isabs(d) else os.path.join(base, d)
+    names = cfg.get("etf_names", {})
+    any_ = False
+    for code, title in names.items():
+        files = sorted(glob.glob(os.path.join(d, f"{code}-*.csv")))
+        if not files:
+            continue
+        any_ = True
+        path = files[-1]
+        date = re.search(r"-(\d{8})", os.path.basename(path)).group(1)
+        rows = parse_etf_csv(path)
+        stocks = [r for r in rows if _isstock(r[0])]
+        top = [r for r in stocks if r[5] != "出清持股"][:20]
+        pg.add(f"<h3>{code.upper()} {E(title)}　資料日 {date[:4]}/{date[4:6]}/{date[6:]}　{len(stocks)} 檔個股</h3>")
+        body = []
+        for i, r in enumerate(top, 1):
+            c, nm = _split(r[0])
+            dl = int(float(r[4] or 0)) // 1000
+            body.append([str(i), f"{E(c)} {E(nm)}", td(f"{r[1]}%"), td(f"{float(r[2])/1000:,.0f}"), td(sgn(float(r[3]), "{:,.2f}"), c=cls(float(r[3]))),
+                         td(sgn(dl) if dl else "—", c=cls(dl))])
+        pg.add(pg.table(["#", "代號・名稱", "權重", "持股（張）", "權重增減", "當日增減（張）"], body, nums=(2, 3, 4, 5)))
+        ch = [r for r in stocks if r[5] in ("加碼", "減碼", "出清持股", "新增持有")]
+        order = {"新增持有": 0, "加碼": 1, "減碼": 2, "出清持股": 3}
+        lab = {"加碼": "買進（加碼）", "減碼": "賣出（減碼）", "出清持股": "賣出（出清）", "新增持有": "買進（新增）"}
+        body = []
+        for r in sorted(ch, key=lambda r: (order[r[5]], -abs(int(float(r[4] or 0))))):
+            c, nm = _split(r[0])
+            buy = r[5] in ("加碼", "新增持有")
+            if r[5] == "出清持股":
+                body.append([f"<span class='dn'>{lab[r[5]]}</span>", f"{E(c)} {E(nm)}", td("出清", c="dn"), td("0"), td("0%")])
+            else:
+                dl = int(float(r[4])) // 1000
+                body.append([f"<span class='{'up' if buy else 'dn'}'>{lab[r[5]]}</span>", f"{E(c)} {E(nm)}", td(sgn(dl), c="up" if buy else "dn"),
+                             td(f"{float(r[2])/1000:,.0f}"), td(f"{r[1]}%")])
+        pg.add(pg.table([f"{code.upper()} 全部買賣", "代號・名稱", "增減（張）", "持股（張）", "權重"], body, nums=(2, 3, 4)))
+        der = [r for r in rows if not _isstock(r[0])]
+        if der:
+            body = [[E(r[0]), td(f"{r[1]}%"), td(f"{float(r[2]):,.0f}"), td(sgn(float(r[4] or 0)))] for r in der if r[5] != "出清持股"]
+            pg.add(pg.table(["衍生品・避險部位", "權重", "部位（口）", "增減（口）"], body, nums=(1, 2, 3)))
+    if not any_:
+        pg.add("<p class='small'>etf/ 資料夾還沒有 CSV。請放入 00981a-YYYYMMDD.csv 等檔案後重新執行。</p>")
+
+
+def build(data, watch, cfg, out_path):
+    pg = Page(cfg)
+    title = cfg.get("page_title", "台股・美股每日新聞摘要")
+    upd = data.get("updated", "")
+    pg.add(f"<h1>{E(title)}</h1><p class='meta'>資料更新時間：{E(upd)}（台北時間）　排程：每日 07:00、15:00、21:00</p>")
+    pg.add(pg.bar("整頁"))
+    nav = ["<a href='#chip'>籌碼・期貨</a>", "<a href='#us'>美股・新聞</a>"]
+    nav += [f"<a href='#w{i}'>{E(c)}</a>" for i, c in enumerate(watch)] + ["<a href='#etf'>ETF 持股</a>"]
+    pg.add("<nav>" + "".join(nav) + "</nav>")
+    render_market(pg, data)
+    render_us(pg, data)
+    render_watch(pg, data, watch)
+    render_etf(pg, cfg)
+    pg.add("<footer>資料來源：證交所、櫃買中心、期交所、Stooq、Google News；僅為資訊整理，非投資建議。</footer>")
+    doc = ("<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'>"
+           "<meta name='viewport' content='width=device-width, initial-scale=1, viewport-fit=cover'>"
+           f"<title>{E(title)}</title><style>{CSS}</style></head><body><main>" + "\n".join(pg.parts) + "</main></body></html>")
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(doc)
+
+requests>=2.31
+
+"""資料來源：證交所、櫃買、期交所、Stooq、Google News RSS。
+每個函式都不會丟出例外：取不到就回傳 None / []，由頁面顯示「暫時取不到」。
+端點與欄位依作者記憶整理且未在連網環境實測，請先跑 `python tw_watch.py --selftest`。"""
+import csv, io, re, sys, time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote
+
+import requests
+
+TZ = timezone(timedelta(hours=8))
+UA = {"User-Agent": "Mozilla/5.0 (tw-watch)"}
+
+TWSE_OPEN = "https://openapi.twse.com.tw/v1"
+TPEX_OPEN = "https://www.tpex.org.tw/openapi/v1"
+
+# ---- 端點設定（若 --selftest 失敗，只需改這裡）----
+EP = {
+    "material": [TWSE_OPEN + "/opendata/t187ap04_L", TPEX_OPEN + "/mopsfin_t187ap04_O"],
+    "revenue": [TWSE_OPEN + "/opendata/t187ap05_L", TPEX_OPEN + "/mopsfin_t187ap05_O"],
+    "income": [TWSE_OPEN + "/opendata/t187ap06_L_ci", TPEX_OPEN + "/mopsfin_t187ap06_O_ci"],
+    "twse_inst": "https://www.twse.com.tw/rwd/zh/fund/BFI82U?type=day&dayDate={ymd}&response=json",
+    "twse_margin": "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date={ymd}&selectType=MS&response=json",
+    # 櫃買：新舊兩種網址都試（作者無法確認哪個仍可用）
+    "tpex_inst": [
+        "https://www.tpex.org.tw/www/zh-tw/insti/summary?type=Daily&date={y}%2F{m}%2F{d}&id=&response=json",
+        "https://www.tpex.org.tw/web/stock/3insti/3insti_summary/3itrade_summary_result.php?l=zh-tw&t=D&d={roc}/{m}/{d}&o=json",
+    ],
+    "tpex_margin": [
+        "https://www.tpex.org.tw/www/zh-tw/margin/balance?date={y}%2F{m}%2F{d}&id=&response=json",
+        "https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&d={roc}/{m}/{d}&o=json",
+    ],
+    "tpex_margin_open": TPEX_OPEN + "/tpex_mainboard_margin_balance",
+    "taifex_fut_open": "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate",
+    "taifex_pc_open": "https://openapi.taifex.com.tw/v1/PutCallRatio",
+    "taifex_fut_page": "https://www.taifex.com.tw/cht/3/futContractsDate",
+    "taifex_pc_page": "https://www.taifex.com.tw/cht/3/pcRatio",
+    "taifex_fut": "https://www.taifex.com.tw/cht/3/futContractsDateDown",
+    "taifex_pc": "https://www.taifex.com.tw/cht/3/pcRatioDown",
+}
+STOOQ = {"道瓊": "^dji", "標普 500": "^spx", "那斯達克": "^ndq", "費城半導體": "^sox"}
+FUT_CONTRACTS = ["臺股期貨", "小型臺指期貨", "微型臺指期貨", "股票期貨"]
+FUT_ROLES = ["自營商", "投信", "外資及陸資"]
+
+
+def log(*a):
+    print(*a, file=sys.stderr)
+
+
+# ---------- 小工具 ----------
+def num(x):
+    """'1,234' -> 1234.0；'(12)' / '-12' -> -12；無法轉換回 None。"""
+    if x is None:
+        return None
+    s = str(x).strip().replace(",", "").replace("，", "")
+    if not s or s in ("-", "--", "N/A"):
+        return None
+    neg = s.startswith("(") and s.endswith(")")
+    s = s.strip("()").replace("+", "")
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    return -v if neg else v
+
+
+def fuzzy(row, *subs, default=""):
+    for k, v in row.items():
+        if all(s in k for s in subs) and v not in (None, ""):
+            return v
+    return default
+
+
+def code_of(row):
+    for k in ("公司代號", "SecuritiesCompanyCode", "Code", "代號"):
+        if row.get(k):
+            return str(row[k]).strip()
+    return ""
+
+
+def _get(url, **kw):
+    for verify in (True, False):
+        try:
+            r = requests.request(kw.pop("method", "GET"), url, headers=UA, timeout=40, verify=verify, **kw)
+            r.raise_for_status()
+            return r
+        except requests.exceptions.SSLError:
+            if not verify:
+                return None
+        except Exception as e:
+            log(f"[warn] {url[:90]}... {e}")
+            return None
+    return None
+
+
+def get_json(url):
+    r = _get(url)
+    if r is None:
+        return None
+    try:
+        return r.json()
+    except Exception:
+        return None
+
+
+def decode_csv(raw):
+    for enc in ("utf-8-sig", "cp950", "big5"):
+        try:
+            return raw.decode(enc)
+        except Exception:
+            continue
+    return raw.decode("utf-8", "ignore")
+
+
+def iter_rows(obj):
+    """遞迴找出 JSON 裡所有『一列』（list），用來容忍不同的 JSON 版面。"""
+    if isinstance(obj, list):
+        if obj and all(not isinstance(x, (list, dict)) for x in obj):
+            yield obj
+        else:
+            for x in obj:
+                yield from iter_rows(x)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from iter_rows(v)
+
+
+def nums(row):
+    return [v for v in (num(c) for c in row[1:]) if v is not None]
+
+
+# ---------- 交易日 ----------
+def candidate_dates(n=8):
+    d = datetime.now(TZ)
+    out = []
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d)
+        d -= timedelta(days=1)
+    return out
+
+
+def fmt(d):
+    return {"ymd": d.strftime("%Y%m%d"), "y": d.strftime("%Y"), "m": d.strftime("%m"),
+            "d": d.strftime("%d"), "roc": str(d.year - 1911)}
+
+
+# ---------- 三大法人 ----------
+INST_KEYS = [("外資及陸資", ["外資及陸資", "外資"]), ("投信", ["投信"]),
+             ("自營商", ["自營商"]), ("合計", ["合計"])]
+
+
+def parse_inst(obj):
+    """回傳 {名稱:{buy,sell,net}} 單位：元。找不到回 None。"""
+    out = {}
+    for row in iter_rows(obj):
+        name = str(row[0])
+        v = nums(row)
+        if len(v) < 3:
+            continue
+        buy, sell, net = v[0], v[1], v[2]
+        if name.startswith("外資及陸資") or ("外資" in name and "不含" in name):
+            out["外資及陸資"] = {"buy": buy, "sell": sell, "net": net}
+        elif "外資自營商" in name:
+            out["外資自營商"] = {"buy": buy, "sell": sell, "net": net}
+        elif "投信" in name:
+            out["投信"] = {"buy": buy, "sell": sell, "net": net}
+        elif "自營商" in name and "自行" in name:
+            out["自營商(自行買賣)"] = {"buy": buy, "sell": sell, "net": net}
+        elif "自營商" in name and "避險" in name:
+            out["自營商(避險)"] = {"buy": buy, "sell": sell, "net": net}
+        elif "自營商" in name:
+            out.setdefault("自營商", {"buy": buy, "sell": sell, "net": net})
+        elif "合計" in name or "總計" in name:
+            out["合計"] = {"buy": buy, "sell": sell, "net": net}
+    return out if len(out) >= 3 else None
+
+
+def fetch_inst(market):
+    """market: 'twse' | 'tpex'；回傳 (日期字串, 資料) 或 (None, None)。"""
+    for d in candidate_dates():
+        f = fmt(d)
+        urls = [EP["twse_inst"]] if market == "twse" else EP["tpex_inst"]
+        for u in urls:
+            data = parse_inst(get_json(u.format(**f)))
+            if data:
+                return d.strftime("%Y-%m-%d"), data
+    return None, None
+
+
+# ---------- 融資融券 ----------
+def _identity_blocks(v):
+    """在一串數字中找出符合『前日 + 增 − 減 − 償還 = 今日』的 5 欄區塊，回傳起點清單。
+    融資：前日+買進−賣出−現金償還=今日；融券：前日+賣出−買進−現券償還=今日（算式同型）。"""
+    hits, i = [], 0
+    while i + 4 < len(v):
+        if v[i] > 0 and v[i + 4] > 0 and abs(v[i] + v[i + 1] - v[i + 2] - v[i + 3] - v[i + 4]) < 0.5:
+            hits.append(i)
+            i += 5
+        else:
+            i += 1
+    return hits
+
+
+def parse_margin(obj):
+    """回傳 {margin_lots, margin_lots_chg, margin_amt, margin_amt_chg, short_lots, short_lots_chg, ...}。
+    先依列名（融資(交易單位) 等）解析；失敗再用『合計』列＋餘額恆等式自動找欄位。金額單位仟元。"""
+    res = {}
+    for row in iter_rows(obj):
+        name = str(row[0])
+        v = nums(row)
+        if len(v) < 5:
+            continue
+        prev, today = v[-2], v[-1]
+        if "融資" in name and "金額" in name:
+            res["margin_amt"], res["margin_amt_chg"] = today * 1000, (today - prev) * 1000
+        elif "融資" in name and ("交易單位" in name or "張" in name):
+            res["margin_lots"], res["margin_lots_chg"] = today, today - prev
+        elif "融券" in name and "金額" in name:
+            res["short_amt"], res["short_amt_chg"] = today * 1000, (today - prev) * 1000
+        elif "融券" in name and ("交易單位" in name or "張" in name):
+            res["short_lots"], res["short_lots_chg"] = today, today - prev
+    if "margin_lots" in res or "margin_amt" in res:
+        return res
+    # 後備：合計列 + 恆等式
+    for row in iter_rows(obj):
+        name = str(row[0])
+        if not any(k in name for k in ("合計", "總計", "融資金", "全市場")):
+            continue
+        v = nums(row)
+        hits = _identity_blocks(v)
+        if not hits:
+            continue
+        is_amt = "金" in name and "合計(張)" not in name
+        mult = 1000 if is_amt else 1
+        a = hits[0]
+        key = "margin_amt" if is_amt else "margin_lots"
+        res[key], res[key + "_chg"] = v[a + 4] * mult, (v[a + 4] - v[a]) * mult
+        if len(hits) > 1 and not is_amt:
+            b = hits[1]
+            res["short_lots"], res["short_lots_chg"] = v[b + 4], v[b + 4] - v[b]
+    return res if ("margin_lots" in res or "margin_amt" in res) else None
+
+
+def tpex_margin_openapi():
+    """櫃買 OpenAPI 是逐檔資料，欄位名稱不固定：用『餘額恆等式』自動找出融資、融券各 5 欄後，全市場加總。"""
+    rows = get_json(EP["tpex_margin_open"])
+    if not isinstance(rows, list) or not rows:
+        return None, None
+    lists = [[num(v) for v in r.values()] for r in rows if isinstance(r, dict)]
+    lists = [[x for x in L if x is not None] for L in lists]
+    from collections import Counter
+    pos = Counter()
+    for L in lists:
+        h = _identity_blocks(L)
+        if len(h) >= 2:
+            pos[(h[0], h[1])] += 1
+    if not pos:
+        log("[warn] 櫃買 OpenAPI：找不到符合餘額恆等式的欄位，第一列內容：", rows[0])
+        return None, None
+    a, b = pos.most_common(1)[0][0]
+    tot = {"mp": 0.0, "mt": 0.0, "sp": 0.0, "st": 0.0}
+    for L in lists:
+        if len(L) > b + 4:
+            tot["mp"] += L[a]; tot["mt"] += L[a + 4]; tot["sp"] += L[b]; tot["st"] += L[b + 4]
+    date = ""
+    for k, v in rows[0].items():
+        if "date" in k.lower() and str(v).isdigit():
+            d = str(v)
+            date = f"{int(d[:-4]) + 1911 if len(d) == 7 else d[:4]}-{d[-4:-2]}-{d[-2:]}"
+            break
+    return date or datetime.now(TZ).strftime("%Y-%m-%d"), {
+        "margin_lots": tot["mt"], "margin_lots_chg": tot["mt"] - tot["mp"],
+        "short_lots": tot["st"], "short_lots_chg": tot["st"] - tot["sp"]}
+
+
+def fetch_margin(market):
+    if market == "tpex":
+        d, v = tpex_margin_openapi()
+        if v:
+            return d, v
+    for d in candidate_dates():
+        f = fmt(d)
+        urls = [EP["twse_margin"]] if market == "twse" else EP["tpex_margin"]
+        for u in urls:
+            data = parse_margin(get_json(u.format(**f)))
+            if data:
+                return d.strftime("%Y-%m-%d"), data
+    return None, None
+
+
+# ---------- 期交所 ----------
+def _post_csv(url, start, end, page=None, down_type=True, quiet=False):
+    """期交所下載：先開查詢頁取得 cookie，再帶 Referer 送出表單；回傳網頁（被擋或日期錯誤）時回傳空清單。"""
+    form = {"queryStartDate": start, "queryEndDate": end, "commodityId": ""}
+    if down_type:
+        form["down_type"] = "1"
+    try:
+        ses = requests.Session()
+        ses.headers.update(UA)
+        if page:
+            ses.get(page, timeout=30)
+        r = ses.post(url, data=form, timeout=40, headers={"Referer": page or url})
+        r.raise_for_status()
+    except Exception as e:
+        if not quiet:
+            log(f"[warn] 期交所下載失敗 {url}: {e}")
+        return []
+    text = decode_csv(r.content)
+    if text.lstrip().startswith("<") or "alert(" in text[:300]:
+        if not quiet:
+            import re as _re
+            log("[warn] 期交所回傳的是網頁而不是 CSV：", _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", text))[:160])
+        return []
+    return list(csv.reader(io.StringIO(text)))
+
+
+def download_range(url, page, span_days=6):
+    """期交所對日期很挑剔（收盤資料未公布、非交易日、區間過長都會回『日期時間錯誤』），
+    所以依序嘗試：最近幾個交易日當區間結尾 × 有/無 down_type，成功就停。"""
+    tries = 0
+    for end in candidate_dates(5):
+        for dt in (True, False):
+            start = end - timedelta(days=span_days)
+            rows = _post_csv(url, start.strftime("%Y/%m/%d"), end.strftime("%Y/%m/%d"), page, down_type=dt, quiet=True)
+            tries += 1
+            if len(rows) >= 2:
+                log(f"[info] 期交所下載成功（結尾 {end:%Y/%m/%d}，down_type={dt}）")
+                return rows
+            time.sleep(0.5)
+    log(f"[warn] 期交所 CSV 嘗試 {tries} 次都失敗（回傳日期時間錯誤或網頁），改用 OpenAPI")
+    return []
+
+
+def _col(header, *subs, exclude=()):
+    for i, h in enumerate(header):
+        if all(s in h for s in subs) and not any(x in h for x in exclude):
+            return i
+    return None
+
+
+def fetch_futures_csv(days=6):
+    """三大法人-區分各期貨契約。回傳 {date, prev_date, rows:[...]}，每列含當日與未平倉、淨額日增減。"""
+    rows = download_range(EP["taifex_fut"], EP["taifex_fut_page"], span_days=days)
+    if len(rows) < 2:
+        return None
+    hdr = [h.strip() for h in rows[0]]
+    ix = {
+        "date": _col(hdr, "日期"), "prod": _col(hdr, "商品"), "role": _col(hdr, "身份"),
+        "tl": _col(hdr, "多方", "交易口數"), "ts": _col(hdr, "空方", "交易口數"),
+        "tn": _col(hdr, "交易口數", "淨額", exclude=("金額",)),
+        "ol": _col(hdr, "多方", "未平倉口數"), "os": _col(hdr, "空方", "未平倉口數"),
+        "on": _col(hdr, "未平倉口數", "淨額", exclude=("金額",)),
+    }
+    if None in ix.values():
+        log("[warn] 期貨 CSV 欄位對不上：", hdr)
+        return None
+    by = {}
+    for r in rows[1:]:
+        if len(r) <= max(ix.values()):
+            continue
+        d = r[ix["date"]].strip().replace("/", "-")
+        prod, role = r[ix["prod"]].strip(), r[ix["role"]].strip()
+        role = "外資及陸資" if role.startswith("外資") else role
+        by.setdefault(d, {})[(prod, role)] = {
+            k: num(r[ix[k]]) for k in ("tl", "ts", "tn", "ol", "os", "on")}
+    if not by:
+        return None
+    dates = sorted(by)
+    cur = dates[-1]
+    prev = dates[-2] if len(dates) > 1 else None
+    out = []
+    for prod in FUT_CONTRACTS:
+        for role in FUT_ROLES:
+            now = by[cur].get((prod, role))
+            if not now:
+                continue
+            chg = None
+            if prev and (prod, role) in by[prev] and now["on"] is not None and by[prev][(prod, role)]["on"] is not None:
+                chg = now["on"] - by[prev][(prod, role)]["on"]
+            out.append({"prod": prod, "role": role, **now, "chg": chg})
+    return {"date": cur, "prev": prev, "rows": out} if out else None
+
+
+def fetch_pc_csv(days=6):
+    rows = download_range(EP["taifex_pc"], EP["taifex_pc_page"], span_days=days)
+    if len(rows) < 2:
+        return None
+    hdr = [h.strip() for h in rows[0]]
+    ix = {"date": _col(hdr, "日期"),
+          "pv": _col(hdr, "賣權成交量"), "cv": _col(hdr, "買權成交量"),
+          "vr": _col(hdr, "成交量比率"),
+          "po": _col(hdr, "賣權未平倉"), "co": _col(hdr, "買權未平倉"),
+          "oi": _col(hdr, "未平倉量比率")}
+    if None in ix.values():
+        log("[warn] P/C CSV 欄位對不上：", hdr)
+        return None
+    data = []
+    for r in rows[1:]:
+        if len(r) > max(ix.values()) and r[ix["date"]].strip():
+            data.append({k: (r[v].strip().replace("/", "-") if k == "date" else num(r[v])) for k, v in ix.items()})
+    data.sort(key=lambda x: x["date"])
+    if not data:
+        return None
+    last = data[-1]
+    last["prev_oi_ratio"] = data[-2]["oi"] if len(data) > 1 else None
+    last["prev_vol_ratio"] = data[-2]["vr"] if len(data) > 1 else None
+    return last
+
+
+# ---------- 美股指數 ----------
+YAHOO = {"道瓊": "^DJI", "標普 500": "^GSPC", "那斯達克": "^IXIC", "費城半導體": "^SOX"}
+
+
+def _yahoo_one(sym):
+    r = _get(f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym)}?range=10d&interval=1d")
+    if r is None:
+        return None
+    try:
+        res = r.json()["chart"]["result"][0]
+        ts = res["timestamp"]
+        closes = res["indicators"]["quote"][0]["close"]
+        pts = [(t, c) for t, c in zip(ts, closes) if c is not None]
+        (t0, prev), (t1, last) = pts[-2], pts[-1]
+        return last, last - prev, (last / prev - 1) * 100, datetime.utcfromtimestamp(t1).strftime("%Y-%m-%d")
+    except Exception as e:
+        log(f"[warn] Yahoo {sym} 解析失敗：{e}")
+        return None
+
+
+def _stooq_one(sym):
+    r = _get(f"https://stooq.com/q/d/l/?s={quote(sym.lower())}&i=d")
+    if r is None:
+        return None
+    rows = list(csv.reader(io.StringIO(r.text)))
+    if len(rows) < 3 or "Close" not in rows[0]:
+        return None
+    ci = rows[0].index("Close")
+    try:
+        prev, last = float(rows[-2][ci]), float(rows[-1][ci])
+    except ValueError:
+        return None
+    return last, last - prev, (last / prev - 1) * 100, rows[-1][0]
+
+
+def fetch_us():
+    out = []
+    for name, sym in YAHOO.items():
+        got = _yahoo_one(sym) or _stooq_one(sym)
+        if got:
+            out.append({"name": name, "date": got[3], "close": got[0], "chg": got[1], "pct": got[2]})
+    return out
+
+
+# ---------- 新聞 RSS ----------
+def rss(query, max_age_h=26, limit=8, must_contain=None):
+    url = f"https://news.google.com/rss/search?q={quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+    r = _get(url)
+    if r is None:
+        return []
+    try:
+        items = ET.fromstring(r.text).findall("./channel/item")
+    except Exception:
+        return []
+    now = datetime.now(TZ)
+    out = []
+    for it in items:
+        title = it.findtext("title") or ""
+        if must_contain and not any(k in title for k in must_contain):
+            continue
+        try:
+            ts = parsedate_to_datetime(it.findtext("pubDate")).astimezone(TZ)
+            if now - ts > timedelta(hours=max_age_h):
+                continue
+            tstr = ts.isoformat()
+        except Exception:
+            tstr = now.isoformat()
+        out.append({"title": title, "link": it.findtext("link") or "", "ts": tstr})
+        if len(out) >= limit:
+            break
+    return out
+
+
+# ---------- 追蹤清單：OpenAPI ----------
+def collect_openapi(watch):
+    """watch: {code: name}。回傳 (material, revenue, income)。"""
+    material, revenue, income = [], {}, {}
+    for u in EP["material"]:
+        for row in get_json(u) or []:
+            c = code_of(row)
+            if c in watch:
+                material.append({"code": c, "name": watch[c], "date": fuzzy(row, "發言日期"),
+                                 "time": fuzzy(row, "發言時間"), "subject": fuzzy(row, "主旨"),
+                                 "desc": str(fuzzy(row, "說明")).replace("\r", " ").replace("\n", " ")[:200]})
+    for u in EP["revenue"]:
+        for row in get_json(u) or []:
+            c = code_of(row)
+            if c in watch:
+                revenue[c] = {"ym": fuzzy(row, "資料年月"), "cur": num(fuzzy(row, "當月營收")),
+                              "yoy": num(fuzzy(row, "去年同月增減")), "mom": num(fuzzy(row, "上月比較增減")),
+                              "acc": num(fuzzy(row, "累計", "當月累計營收")),
+                              "accyoy": num(fuzzy(row, "累計", "前期比較增減"))}
+    for u in EP["income"]:
+        for row in get_json(u) or []:
+            c = code_of(row)
+            if c in watch:
+                income[c] = {"year": fuzzy(row, "年度"), "season": fuzzy(row, "季別"),
+                             "rev": num(fuzzy(row, "營業收入")), "op": num(fuzzy(row, "營業利益")),
+                             "eps": num(fuzzy(row, "基本每股盈餘"))}
+    return material, revenue, income
+
+
+# ---------- 期交所 OpenAPI 後備（只有最新一日；日增減由 tw_watch 用上次存的資料計算）----------
+ROLE_MAP = [("dealer", "自營商"), ("自營", "自營商"), ("trust", "投信"), ("投信", "投信"),
+            ("foreign", "外資及陸資"), ("fini", "外資及陸資"), ("外資", "外資及陸資")]
+PROD_MAP = [("小型", "小型臺指期貨"), ("mini", "小型臺指期貨"), ("mtx", "小型臺指期貨"), ("mxf", "小型臺指期貨"),
+            ("微型", "微型臺指期貨"), ("micro", "微型臺指期貨"), ("tmf", "微型臺指期貨"),
+            ("股票期貨", "股票期貨"), ("stock fut", "股票期貨"), ("ssf", "股票期貨"),
+            ("臺股期貨", "臺股期貨"), ("台股期貨", "臺股期貨"), ("taiex fut", "臺股期貨"), ("tx", "臺股期貨")]
+
+
+def _map(text, table):
+    t = str(text).lower()
+    for k, v in table:
+        if k in t:
+            return v
+    return None
+
+
+def _field(row, long=None, short=None, net=None, oi=None):
+    """依欄名關鍵字（中英文）挑出數值欄：long/short/net 三選一，oi 表示未平倉(True)或成交(False)。"""
+    for k, v in row.items():
+        kl = k.lower().replace(" ", "")
+        if any(x in kl for x in ("amount", "value", "金額", "契約金")):
+            continue
+        is_oi = any(x in kl for x in ("openinterest", "未平倉"))
+        if is_oi != oi:
+            continue
+        is_long = any(x in kl for x in ("long", "多方"))
+        is_short = any(x in kl for x in ("short", "空方"))
+        is_net = any(x in kl for x in ("net", "淨"))
+        if net and is_net or (long and is_long and not is_net) or (short and is_short and not is_net):
+            return num(v)
+    return None
+
+
+def fetch_futures_openapi():
+    rows = get_json(EP["taifex_fut_open"])
+    if not isinstance(rows, list) or not rows:
+        return None
+    out, date = [], ""
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        prod = role = None
+        for k, v in r.items():
+            kl = k.lower()
+            if "date" in kl or "日期" in kl:
+                d = str(v)
+                date = f"{d[:4]}-{d[4:6]}-{d[6:]}" if d.isdigit() and len(d) == 8 else d.replace("/", "-")
+            elif isinstance(v, str) and any(ch.isalpha() or "\u4e00" <= ch <= "\u9fff" for ch in v):
+                role = role or _map(v, ROLE_MAP)      # 不依賴欄名：看文字內容判斷身份別與契約
+                prod = prod or _map(v, PROD_MAP)
+        if not (prod and role):
+            continue
+        out.append({"prod": prod, "role": role,
+                    "tl": _field(r, long=True, oi=False), "ts": _field(r, short=True, oi=False), "tn": _field(r, net=True, oi=False),
+                    "ol": _field(r, long=True, oi=True), "os": _field(r, short=True, oi=True), "on": _field(r, net=True, oi=True)})
+    out = [o for o in out if o["on"] is not None or o["ol"] is not None]
+    if not out:
+        log("[warn] 期交所 OpenAPI：欄位對不上，第一列內容：", rows[0])
+        return None
+    for o in out:
+        for k in ("tl", "ts", "tn", "ol", "os", "on"):
+            o[k] = o[k] if o[k] is not None else 0.0
+        o["chg"] = None
+    order = {(p, r): i for i, (p, r) in enumerate((p, r) for p in FUT_CONTRACTS for r in FUT_ROLES)}
+    out.sort(key=lambda o: order.get((o["prod"], o["role"]), 99))
+    return {"date": date or datetime.now(TZ).strftime("%Y-%m-%d"), "prev": None, "rows": out}
+
+
+def fetch_pc_openapi():
+    rows = get_json(EP["taifex_pc_open"])
+    if not isinstance(rows, list) or not rows:
+        return None
+    r = rows[-1]
+    g = lambda *subs: next((num(v) for k, v in r.items() if all(s in k.lower().replace(" ", "") for s in subs)), None)
+    res = {"date": str(next((v for k, v in r.items() if "date" in k.lower() or "日期" in k), "")),
+           "pv": g("putvol") or g("賣權成交量"), "cv": g("callvol") or g("買權成交量"),
+           "vr": g("volumeratio") or g("成交量比率"), "po": g("putoi") or g("賣權未平倉"),
+           "co": g("calloi") or g("買權未平倉"), "oi": g("oiratio") or g("未平倉量比率")}
+    if res["vr"] is None and res["oi"] is None:
+        log("[warn] Put/Call OpenAPI 欄位對不上，第一列內容：", r)
+        return None
+    for k in ("pv", "cv", "po", "co"):
+        res[k] = res[k] or 0.0
+    d = res["date"]
+    res["date"] = f"{d[:4]}-{d[4:6]}-{d[6:]}" if d.isdigit() and len(d) == 8 else d.replace("/", "-")
+    res["prev_oi_ratio"] = res["prev_vol_ratio"] = None
+    return res
+
+
+def fetch_futures():
+    return fetch_futures_csv() or fetch_futures_openapi()
+
+
+def fetch_pc():
+    return fetch_pc_csv() or fetch_pc_openapi()
+
+#!/usr/bin/env python3
+"""每日自動更新：抓資料 → 產生網頁 site/index.html → Telegram 推播新資料。
+
+  python tw_watch.py --selftest        # 逐一測試各資料源，印出成功/失敗（第一次請先跑）
+  python tw_watch.py --discover 重大訊息 # 列出證交所/櫃買/期交所 OpenAPI 端點，核對 sources.py 的 EP
+  python tw_watch.py --init            # 第一次：把目前資料標為已讀，不推播（避免洗版）
+  python tw_watch.py --dry-run         # 抓資料並產生網頁，Telegram 只印出不送
+  python tw_watch.py                   # 正式執行（有設 TELEGRAM_* 環境變數才會推播）
+"""
+import argparse, hashlib, html, json, os, sys, time
+from datetime import datetime, timedelta
+
+import requests
+
+import render
+import sources as S
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DATA_FILE = os.path.join(BASE, "data.json")
+SITE_FILE = os.path.join(BASE, "site", "index.html")
+ESC = lambda x: html.escape(str(x), quote=False)
+
+
+def load_json(path, default):
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    return default
+
+
+def now_str():
+    return datetime.now(S.TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def key_of(*parts):
+    return hashlib.sha1("|".join(map(str, parts)).encode("utf-8")).hexdigest()[:16]
+
+
+# ---------- 蒐集 ----------
+def collect(data, watch):
+    flat = {c: n for cat in watch.values() for c, n in cat.items()}
+    new_items = []          # (key, 類別, telegram 文字)
+    seen = data.setdefault("seen", {})
+    ts = time.time()
+
+    # 市場籌碼
+    mk = data.setdefault("market", {})
+    for name, fn in (("twse_inst", lambda: S.fetch_inst("twse")), ("tpex_inst", lambda: S.fetch_inst("tpex")),
+                     ("twse_margin", lambda: S.fetch_margin("twse")), ("tpex_margin", lambda: S.fetch_margin("tpex"))):
+        d, v = fn()
+        if v:
+            mk[name] = {"date": d, "data": v}
+        S.log(f"[info] {name}: {'OK ' + d if v else '取不到（保留舊資料）'}")
+    for name, fn in (("futures", S.fetch_futures), ("pc", S.fetch_pc)):
+        v = fn()
+        if v:
+            data[name] = v
+            if name == "futures":
+                hist = data.setdefault("fut_oi", {})
+                cur = {f"{r['prod']}|{r['role']}": r["on"] for r in v["rows"]}
+                earlier = sorted(d for d in hist if d < v["date"])
+                if earlier:
+                    base = hist[earlier[-1]]
+                    for r in v["rows"]:
+                        if r.get("chg") is None and f"{r['prod']}|{r['role']}" in base:
+                            r["chg"] = r["on"] - base[f"{r['prod']}|{r['role']}"]
+                    v["prev"] = v.get("prev") or earlier[-1]
+                hist[v["date"]] = cur
+                for d in sorted(hist)[:-10]:
+                    del hist[d]
+        S.log(f"[info] {name}: {'OK' if v else '取不到（保留舊資料）'}")
+    us = S.fetch_us()
+    if us:
+        data["us"] = us
+    S.log(f"[info] us: {len(us)} 檔指數")
+    data["tw_news"] = S.rss("台股 收盤 when:1d", limit=8) or data.get("tw_news", [])
+    data["us_news"] = S.rss("美股 收盤 OR 輝達 OR 費半 when:1d", limit=8) or data.get("us_news", [])
+
+    # 追蹤清單：OpenAPI
+    mats, rev, inc = S.collect_openapi(flat)
+    S.log(f"[info] openapi: 重大訊息 {len(mats)}、月營收 {len(rev)}、季報 {len(inc)}")
+    today = datetime.now(S.TZ).strftime("%Y-%m-%d")
+    store = data.setdefault("material", [])
+    exist = {key_of(m["code"], m["date"], m["time"], m["subject"]) for m in store}
+    for m in mats:
+        k = key_of(m["code"], m["date"], m["time"], m["subject"])
+        if k not in exist:
+            m["first_seen"] = today
+            store.append(m)
+            exist.add(k)
+        if "mat:" + k not in seen:
+            body = f"\n<i>{ESC(m['desc'][:160])}</i>" if m["desc"] else ""
+            new_items.append(("mat:" + k, "重大訊息",
+                              f"<b>{ESC(m['code'])} {ESC(m['name'])}</b>　{render.roc_md(m['date'])} {ESC(m['time'])}\n{ESC(m['subject'])}{body}"))
+    cutoff = (datetime.now(S.TZ) - timedelta(days=14)).strftime("%Y-%m-%d")
+    data["material"] = sorted([m for m in store if m.get("first_seen", today) >= cutoff],
+                              key=lambda m: (m["date"], m["time"]), reverse=True)
+    revs = data.setdefault("revenue", {})
+    for c, r in rev.items():
+        revs[c] = r
+        k = f"rev:{c}:{r['ym']}"
+        if k not in seen and r.get("cur") is not None:
+            new_items.append((k, "月營收", f"<b>{ESC(c)} {ESC(flat[c])}</b>　{ESC(r['ym'])} 月營收 {r['cur']/1e5:,.2f} 億｜年增 {r.get('yoy')}%｜累計年增 {r.get('accyoy')}%"))
+    incs = data.setdefault("income", {})
+    for c, i in inc.items():
+        incs[c] = i
+        k = f"inc:{c}:{i['year']}:{i['season']}"
+        if k not in seen and i.get("eps") is not None:
+            new_items.append((k, "季報", f"<b>{ESC(c)} {ESC(flat[c])}</b>　{ESC(i['year'])} 年第 {ESC(i['season'])} 季 EPS {i['eps']} 元"))
+
+    # 追蹤清單：個股新聞
+    nw = data.setdefault("news", {})
+    cutoff_dt = datetime.now(S.TZ) - timedelta(days=3)
+    for c, name in flat.items():
+        got = S.rss(f'"{name}" OR {c} when:1d', must_contain=[name, c], limit=3)
+        old = nw.get(c, [])
+        links = {n["link"] for n in old}
+        for n in got:
+            if n["link"] not in links:
+                old.insert(0, n)
+                links.add(n["link"])
+            k = "news:" + key_of(n["title"])
+            if k not in seen:
+                new_items.append((k, "個股新聞", f"<b>{ESC(c)} {ESC(name)}</b>　<a href='{ESC(n['link'])}'>{ESC(n['title'])}</a>"))
+        nw[c] = [n for n in old if datetime.fromisoformat(n["ts"]) >= cutoff_dt][:6]
+        time.sleep(0.6)
+
+    # 年報提醒
+    nowd = datetime.now(S.TZ)
+    if nowd.month in (3, 4) and nowd.weekday() == 0:
+        new_items.append((f"annual:{nowd.year}:{nowd.isocalendar()[1]}", "年報",
+                          "<b>年報提醒</b>　請至 <a href='https://mops.twse.com.tw/'>公開資訊觀測站</a> 查詢追蹤清單年報"))
+    data["updated"] = now_str()
+    return new_items
+
+
+# ---------- Telegram ----------
+def send(text, dry):
+    if dry:
+        print("-" * 40 + "\n" + text)
+        return True
+    tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    if not tok or not chat:
+        return False
+    r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30, data={
+        "chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+    if not r.ok:
+        S.log(f"[error] Telegram {r.status_code} {r.text[:200]}")
+    return r.ok
+
+
+def notify(new_items, dry):
+    stamp = datetime.now(S.TZ).strftime("%m/%d %H:%M")
+    done = set()
+    for cat in ("重大訊息", "月營收", "季報", "年報", "個股新聞"):
+        items = [(k, t) for k, c, t in new_items if c == cat]
+        if not items:
+            continue
+        buf, ok = f"📌 <b>{cat}</b>（{stamp}）\n", True
+        for k, t in items:
+            if len(buf) + len(t) + 2 > 3900:
+                ok &= send(buf, dry)
+                buf = f"📌 <b>{cat}</b>（續）\n"
+            buf += "\n" + t + "\n"
+        ok &= send(buf, dry)
+        if ok:
+            done |= {k for k, _ in items}
+    return done
+
+
+# ---------- 自我測試 / 探索 ----------
+def selftest():
+    f = S.fmt(S.candidate_dates(1)[0])
+    checks = [
+        ("證交所 三大法人", lambda: S.fetch_inst("twse")[1]),
+        ("櫃買 三大法人", lambda: S.fetch_inst("tpex")[1]),
+        ("證交所 融資融券", lambda: S.fetch_margin("twse")[1]),
+        ("櫃買 融資融券", lambda: S.fetch_margin("tpex")[1]),
+        ("期交所 三大法人期貨", S.fetch_futures),
+        ("期交所 Put/Call", S.fetch_pc),
+        ("美股指數 Yahoo/Stooq", S.fetch_us),
+        ("OpenAPI 重大訊息", lambda: S.get_json(S.EP["material"][0])),
+        ("OpenAPI 月營收", lambda: S.get_json(S.EP["revenue"][0])),
+        ("OpenAPI 季報", lambda: S.get_json(S.EP["income"][0])),
+        ("新聞 RSS", lambda: S.rss("台積電 when:7d")),
+    ]
+    for name, fn in checks:
+        try:
+            v = fn()
+            print(("✅ " if v else "❌ ") + name, "" if v else "← 取不到或格式不符，可執行 python tw_watch.py --probe 名稱 查看原始回應（tpex_margin / yahoo / stooq）")
+        except Exception as e:
+            print("❌ " + name, e)
+
+
+def probe(name):
+    """印出某資料源的原始回應（前 1500 字），用來除錯。名稱：tpex_margin / tpex_margin_open / tpex_inst / twse_margin / taifex_fut / taifex_pc / yahoo / stooq"""
+    d = S.candidate_dates(1)[0]
+    f = S.fmt(d)
+    urls = {
+        "tpex_margin": [u.format(**f) for u in S.EP["tpex_margin"]] + [S.EP["tpex_margin_open"]],
+        "tpex_inst": [u.format(**f) for u in S.EP["tpex_inst"]],
+        "twse_margin": [S.EP["twse_margin"].format(**f)],
+        "taifex_fut": [S.EP["taifex_fut_open"]],
+        "taifex_pc": [S.EP["taifex_pc_open"]],
+        "tpex_margin_open": [S.EP["tpex_margin_open"]],
+        "yahoo": ["https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=10d&interval=1d"],
+        "stooq": ["https://stooq.com/q/d/l/?s=%5Espx&i=d"],
+    }.get(name, [])
+    for u in urls:
+        print("URL:", u)
+        try:
+            r = requests.get(u, headers=S.UA, timeout=40)
+            print("HTTP", r.status_code, "長度", len(r.text))
+            print(r.text[:1500])
+        except Exception as e:
+            print("失敗：", e)
+        print("-" * 60)
+
+
+def discover(keyword):
+    for u in (S.TWSE_OPEN + "/swagger.json", "https://www.tpex.org.tw/openapi/swagger.json", "https://openapi.taifex.com.tw/v1/swagger.json"):
+        try:
+            spec = requests.get(u, headers=S.UA, timeout=30, verify=False).json()
+        except Exception as e:
+            print(f"取得 {u} 失敗：{e}")
+            continue
+        print("==", u)
+        for path, info in spec.get("paths", {}).items():
+            summ = " ".join(str(v.get("summary", "")) for v in info.values() if isinstance(v, dict))
+            if keyword in summ or keyword in path:
+                print(f"{path}\t{summ}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--discover", metavar="關鍵字")
+    ap.add_argument("--probe", metavar="名稱", help="印出資料源原始回應：tpex_margin / tpex_margin_open / tpex_inst / twse_margin / taifex_fut / taifex_pc / yahoo / stooq")
+    ap.add_argument("--init", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-site", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    if a.discover:
+        return discover(a.discover)
+    if a.probe:
+        return probe(a.probe)
+
+    watch = load_json(os.path.join(BASE, "watchlist.json"), {})
+    cfg = load_json(os.path.join(BASE, "config.json"), {})
+    data = load_json(DATA_FILE, {})
+    new_items = collect(data, watch)
+    seen = data.setdefault("seen", {})
+
+    if a.init:
+        for k, _, _ in new_items:
+            seen[k] = time.time()
+        print(f"已建立基準：{len(new_items)} 筆標為已讀")
+    else:
+        done = notify(new_items, a.dry_run)
+        if not a.dry_run:
+            for k in done:
+                seen[k] = time.time()
+        print(f"新資料 {len(new_items)} 筆，已推播 {len(done)} 筆")
+    cut = time.time() - 45 * 86400
+    data["seen"] = {k: t for k, t in seen.items() if t > cut}
+
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    if not a.no_site:
+        render.build(data, watch, cfg, SITE_FILE)
+        print("已產生", SITE_FILE)
+
+
+if __name__ == "__main__":
+    main()
+
+{
+  "PCB・載板・CCL": {"2383": "台光電", "6274": "台燿", "6213": "聯茂", "6672": "騰輝電子-KY", "8046": "南電", "3037": "欣興", "3189": "景碩"},
+  "散熱": {"3017": "奇鋐", "3324": "雙鴻", "3653": "健策"},
+  "半導體・封測": {"2330": "台積電", "2303": "聯電", "3711": "日月光投控", "6257": "矽格", "3264": "欣銓", "2449": "京元電子"},
+  "測試介面・檢測設備": {"6223": "旺矽", "6510": "精測", "6515": "穎崴", "6683": "雍智科技", "7856": "漢測", "7828": "創新服務"},
+  "IC 設計・IP": {"3443": "創意", "3661": "世芯-KY", "3529": "力旺", "8227": "巨有科技"},
+  "其他": {"6805": "富世達", "6715": "嘉基", "6426": "統新", "3081": "聯亞", "4573": "高明鐵", "6830": "汎銓"}
+}
