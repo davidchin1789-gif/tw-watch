@@ -159,7 +159,23 @@ def render_us(pg, d):
         pg.add(pg.table(["指數", "收盤", "漲跌", "漲跌幅", "日期"], rows, nums=(1, 2, 3)))
     else:
         pg.add(missing("美股指數", "https://stooq.com/"))
-    for title, key in (("台股新聞", "tw_news"), ("美股新聞", "us_news")):
+    src = d.get("us_src_news") or []
+    pg.add("<h3>CNBC、CNN 美股相關新聞（近 36 小時）</h3>")
+    if src:
+        for name in ("CNBC", "CNN"):
+            items = [n for n in src if n["source"] == name]
+            if not items:
+                continue
+            items.sort(key=lambda n: (not n.get("hit"), ""), reverse=False)
+            rows = []
+            for n in items[:12]:
+                mark = "<span class='up'>★</span> " if n.get("hit") else ""
+                rows.append([f"{mark}<a href='{E(n['link'])}'>{E(n['title'])}</a>", E(n["ts"][5:16].replace("T", " "))])
+            pg.add(pg.table([f"{name} 新聞", "時間"], rows))
+        pg.add("<p class='small'>★ 代表標題含追蹤關鍵字（Nvidia、TSMC、AMD、Broadcom、Micron、Fed 等，可在 config.json 的 us_keywords 修改）；新聞為英文原文。</p>")
+    else:
+        pg.add(missing("CNBC / CNN 新聞", "https://www.cnbc.com/"))
+    for title, key in (("台股新聞", "tw_news"), ("美股中文新聞", "us_news")):
         items = d.get(key) or []
         pg.add(f"<h3>{title}（近 26 小時）</h3>")
         if items:

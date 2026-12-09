@@ -607,3 +607,69 @@ def fetch_futures():
 
 def fetch_pc():
     return fetch_pc_csv() or fetch_pc_openapi()
+
+
+# ---------- 美股新聞：CNBC / CNN RSS ----------
+CNBC = "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id="
+US_FEEDS = [
+    ("CNBC", CNBC + "100003114"),   # Top News
+    ("CNBC", CNBC + "15839069"),    # Investing
+    ("CNBC", CNBC + "19854910"),    # Technology
+    ("CNN", "http://rss.cnn.com/rss/money_markets.rss"),
+    ("CNN", "http://rss.cnn.com/rss/money_latest.rss"),
+]
+US_SITE_FALLBACK = {"CNBC": "site:cnbc.com", "CNN": "site:cnn.com/business"}
+DEFAULT_US_KEYWORDS = ["Nvidia", "TSMC", "Taiwan", "AMD", "Broadcom", "Micron", "Marvell", "Intel", "Apple",
+                       "Tesla", "Fed", "chip", "chips", "semiconductor", "AI", "Huang", "export controls"]
+
+
+def feed_items(url, source, max_age_h=36, limit=15):
+    r = _get(url)
+    if r is None:
+        return []
+    try:
+        items = ET.fromstring(r.content).findall(".//item")
+    except Exception:
+        return []
+    now = datetime.now(TZ)
+    out = []
+    for it in items:
+        title = (it.findtext("title") or "").strip()
+        link = (it.findtext("link") or "").strip()
+        if not title or not link:
+            continue
+        try:
+            ts = parsedate_to_datetime(it.findtext("pubDate")).astimezone(TZ)
+            if now - ts > timedelta(hours=max_age_h):
+                continue
+            tstr = ts.isoformat()
+        except Exception:
+            tstr = now.isoformat()
+        out.append({"source": source, "title": title, "link": link, "ts": tstr})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fetch_us_news(keywords=None, per_source=10):
+    """CNBC、CNN 美股相關新聞；RSS 取不到時退回 Google News 的 site: 搜尋。標記是否命中關鍵字（hit）。"""
+    kws = keywords or DEFAULT_US_KEYWORDS
+    pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in kws) + r")\b", re.I)
+    got = {"CNBC": [], "CNN": []}
+    seen = set()
+    for source, url in US_FEEDS:
+        for it in feed_items(url, source):
+            if it["link"] not in seen and it["title"] not in seen:
+                seen.add(it["link"]); seen.add(it["title"])
+                got[source].append(it)
+    for source in got:
+        if not got[source]:
+            for it in rss(f"{US_SITE_FALLBACK[source]} when:1d", limit=per_source):
+                got[source].append({"source": source, "title": it["title"], "link": it["link"], "ts": it["ts"]})
+    out = []
+    for source, items in got.items():
+        items.sort(key=lambda x: x["ts"], reverse=True)
+        for it in items[:per_source * 2]:
+            it["hit"] = bool(pat.search(it["title"]))
+            out.append(it)
+    return out
