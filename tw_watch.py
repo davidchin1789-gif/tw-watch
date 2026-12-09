@@ -37,7 +37,7 @@ def key_of(*parts):
 
 
 # ---------- 蒐集 ----------
-def collect(data, watch):
+def collect(data, watch, cfg=None):
     flat = {c: n for cat in watch.values() for c, n in cat.items()}
     new_items = []          # (key, 類別, telegram 文字)
     seen = data.setdefault("seen", {})
@@ -73,6 +73,15 @@ def collect(data, watch):
     if us:
         data["us"] = us
     S.log(f"[info] us: {len(us)} 檔指數")
+    usn = S.fetch_us_news((cfg or {}).get("us_keywords"))
+    if usn:
+        data["us_src_news"] = usn
+    S.log(f"[info] CNBC/CNN 新聞：{len(usn)} 則（命中關鍵字 {sum(1 for x in usn if x['hit'])}）")
+    for n in usn:
+        if n["hit"]:
+            k = "usn:" + key_of(n["link"])
+            if k not in seen:
+                new_items.append((k, "美股新聞", f"<b>{ESC(n['source'])}</b>　<a href='{ESC(n['link'])}'>{ESC(n['title'])}</a>"))
     data["tw_news"] = S.rss("台股 收盤 when:1d", limit=8) or data.get("tw_news", [])
     data["us_news"] = S.rss("美股 收盤 OR 輝達 OR 費半 when:1d", limit=8) or data.get("us_news", [])
 
@@ -152,7 +161,7 @@ def send(text, dry):
 def notify(new_items, dry):
     stamp = datetime.now(S.TZ).strftime("%m/%d %H:%M")
     done = set()
-    for cat in ("重大訊息", "月營收", "季報", "年報", "個股新聞"):
+    for cat in ("重大訊息", "月營收", "季報", "年報", "個股新聞", "美股新聞"):
         items = [(k, t) for k, c, t in new_items if c == cat]
         if not items:
             continue
@@ -183,6 +192,7 @@ def selftest():
         ("OpenAPI 月營收", lambda: S.get_json(S.EP["revenue"][0])),
         ("OpenAPI 季報", lambda: S.get_json(S.EP["income"][0])),
         ("新聞 RSS", lambda: S.rss("台積電 when:7d")),
+        ("CNBC/CNN 新聞", S.fetch_us_news),
     ]
     for name, fn in checks:
         try:
@@ -203,6 +213,8 @@ def probe(name):
         "taifex_fut": [S.EP["taifex_fut_open"]],
         "taifex_pc": [S.EP["taifex_pc_open"]],
         "tpex_margin_open": [S.EP["tpex_margin_open"]],
+        "cnbc": [S.US_FEEDS[0][1]],
+        "cnn": [S.US_FEEDS[3][1]],
         "yahoo": ["https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=10d&interval=1d"],
         "stooq": ["https://stooq.com/q/d/l/?s=%5Espx&i=d"],
     }.get(name, [])
@@ -250,7 +262,7 @@ def main():
     watch = load_json(os.path.join(BASE, "watchlist.json"), {})
     cfg = load_json(os.path.join(BASE, "config.json"), {})
     data = load_json(DATA_FILE, {})
-    new_items = collect(data, watch)
+    new_items = collect(data, watch, cfg)
     seen = data.setdefault("seen", {})
 
     if a.init:
