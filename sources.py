@@ -673,3 +673,69 @@ def fetch_us_news(keywords=None, per_source=10):
             it["hit"] = bool(pat.search(it["title"]))
             out.append(it)
     return out
+
+
+# ---------- CDS：從新聞標題自動擷取 ----------
+# 公司債 CDS 沒有免費、穩定的報價 API（Markit/Bloomberg/S&P 皆收費），
+# 所以改成每天搜尋新聞標題，抓出「公司 + 數字 + bp/basis points」。準確度有限，表格會標示為『自動擷取』。
+CDS_TARGETS = {
+    "Microsoft": {"ticker": "MSFT", "aliases": ["Microsoft", "微軟"]},
+    "Alphabet (Google)": {"ticker": "GOOGL", "aliases": ["Alphabet", "Google", "谷歌"]},
+    "Amazon (AWS 母公司)": {"ticker": "AMZN", "aliases": ["Amazon", "AWS", "亞馬遜"]},
+    "Meta": {"ticker": "META", "aliases": ["Meta", "Facebook"]},
+    "Oracle": {"ticker": "ORCL", "aliases": ["Oracle", "甲骨文"]},
+    "SpaceX": {"ticker": "SPCX", "aliases": ["SpaceX"]},
+    "CoreWeave": {"ticker": "CRWV", "aliases": ["CoreWeave"]},
+    "Nebius": {"ticker": "NBIS", "aliases": ["Nebius"]},
+    "Anthropic": {"ticker": "ANT", "aliases": ["Anthropic"]},
+}
+BP_RE = re.compile(r"(\d{1,2},\d{3}(?:\.\d+)?|\d{2,4}(?:\.\d+)?)\s*(?:bp|bps|basis points|個基點|基點)", re.I)
+CDS_WORDS = ("cds", "credit default swap", "credit-default", "違約交換", "信用違約")
+
+
+def _cds_from_title(title):
+    """從單一標題抽出 [(公司名, bp)]。標題需含 CDS 關鍵字；數字歸給它前面最近的公司別名，
+    若前面沒有公司、而標題只提到一家公司，則歸給那家。"""
+    tl = title.lower()
+    if not any(w in tl for w in CDS_WORDS):
+        return []
+    mentions = []   # (位置, 公司名)
+    for name, meta in CDS_TARGETS.items():
+        for al in meta["aliases"]:
+            for m in re.finditer(re.escape(al), title, re.I):
+                mentions.append((m.start(), name))
+    companies = {n for _, n in mentions}
+    out = []
+    for m in BP_RE.finditer(title):
+        try:
+            bp = float(m.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        if not 5 <= bp <= 5000:
+            continue
+        before = [(p, n) for p, n in mentions if p < m.start() and m.start() - p <= 90]
+        if before:
+            out.append((max(before)[1], bp))
+        elif len(companies) == 1:
+            out.append((next(iter(companies)), bp))
+    return out
+
+
+def fetch_cds_news(days=7):
+    """回傳 [{name,ticker,date,cds_bp,source,note,link}]；每家公司只取最新的一筆。"""
+    found = {}
+    seen_titles = set()
+    for name, meta in CDS_TARGETS.items():
+        al = meta["aliases"][0]
+        for it in rss(f'"{al}" (CDS OR "credit default swap") "basis points" when:{days}d', max_age_h=24 * days, limit=20):
+            if it["title"] in seen_titles:
+                continue
+            seen_titles.add(it["title"])
+            for who, bp in _cds_from_title(it["title"]):
+                cur = found.get(who)
+                if cur is None or it["ts"] > cur["ts"]:
+                    found[who] = {"name": who, "ticker": CDS_TARGETS[who]["ticker"], "date": it["ts"][:10], "ts": it["ts"],
+                                  "cds_bp": f"{bp:g}", "source": "新聞自動擷取（需人工確認）",
+                                  "note": it["title"][:90], "link": it["link"], "auto": "1"}
+        time.sleep(0.6)
+    return list(found.values())

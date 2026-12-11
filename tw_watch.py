@@ -37,13 +37,13 @@ def key_of(*parts):
 
 
 
-def cds_alerts(cfg, seen):
+def cds_alerts(cfg, seen, auto_rows=None):
     """cds.csv 最新兩筆比較：等級升高、或利差擴大超過門檻（bp 或 %，任一成立）就通報。"""
     rule = (cfg or {}).get("cds_alert", {})
     abs_bp = float(rule.get("abs_bp", 50))
     pct = float(rule.get("pct", 20))
     out = []
-    for name, tic, latest, prev, _ in render.cds_table_rows(render.load_cds(os.path.join(BASE, "cds.csv"))):
+    for name, tic, latest, prev, _ in render.cds_table_rows(render.merge_cds(render.load_cds(os.path.join(BASE, "cds.csv")), auto_rows)):
         if not latest or not prev:
             continue
         now_bp, old_bp = float(latest["cds_bp"]), float(prev["cds_bp"])
@@ -168,7 +168,23 @@ def collect(data, watch, cfg=None):
     if nowd.month in (3, 4) and nowd.weekday() == 0:
         new_items.append((f"annual:{nowd.year}:{nowd.isocalendar()[1]}", "年報",
                           "<b>年報提醒</b>　請至 <a href='https://mops.twse.com.tw/'>公開資訊觀測站</a> 查詢追蹤清單年報"))
-    new_items += cds_alerts(cfg, seen)
+    try:
+        manual = render.load_cds(os.path.join(BASE, "cds.csv"))
+        store = data.setdefault("cds_auto", [])
+        known = {(a["name"], a["date"], a["cds_bp"]) for a in store}
+        for a in S.fetch_cds_news():
+            base = [float(r["cds_bp"]) for r in sorted(manual + store, key=lambda r: r.get("date") or "")
+                    if r["name"] == a["name"] and (r.get("cds_bp") or "").strip()]
+            if base and not (base[-1] / 3 <= float(a["cds_bp"]) <= base[-1] * 3):
+                S.log(f"[warn] CDS 自動擷取數字與前次差太多，略過：{a['name']} {a['cds_bp']}bp（前次 {base[-1]}）")
+                continue
+            if (a["name"], a["date"], a["cds_bp"]) not in known:
+                store.append({k: a[k] for k in ("name", "ticker", "date", "cds_bp", "source", "note", "link")})
+        data["cds_auto"] = sorted(store, key=lambda a: a["date"])[-120:]
+        S.log(f"[info] CDS 自動擷取：累計 {len(data['cds_auto'])} 筆")
+        new_items += cds_alerts(cfg, seen, data["cds_auto"])
+    except Exception as e:      # 信用風險通知出錯時不要讓整個更新失敗
+        S.log(f"[warn] 信用風險通知略過：{e!r}（請確認 render.py、cds.csv 都是最新版）")
     data["updated"] = now_str()
     return new_items
 

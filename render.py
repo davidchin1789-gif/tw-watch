@@ -212,6 +212,17 @@ def load_cds(path):
         return list(csv.DictReader(f))
 
 
+def merge_cds(csv_rows, auto_rows):
+    """手動 cds.csv 優先；自動擷取的資料若與手動資料同公司同日，就略過。"""
+    have = {(r["name"].strip(), (r.get("date") or "").strip()) for r in csv_rows}
+    out = list(csv_rows)
+    for a in auto_rows or []:
+        if (a["name"].strip(), a["date"]) not in have:
+            out.append({"name": a["name"], "ticker": a.get("ticker", ""), "date": a["date"], "cds_bp": a["cds_bp"],
+                        "source": a.get("source", ""), "note": a.get("note", ""), "auto": "1"})
+    return out
+
+
 def cds_table_rows(rows):
     """依名稱取最新與前一筆有數字的資料。回傳 [(name,ticker,latest,prev,note)]，保留檔案出現順序。"""
     order, by = [], {}
@@ -255,7 +266,7 @@ def render_cds(pg, rows, bar_html=None):
     pg.add("<ul><li>CDS 是場外交易，各資料商（S&P Global、Markit、Barclays、LSEG）報價不同；表中「較前次」可能比較到不同資料商，只供參考。</li>"
            "<li>隱含違約機率 = 1 − exp(−5 × 利差 ÷ (1 − 回收率 40%))，為風險中性估算，通常高於實際違約率。</li>"
            "<li>Nebius 沒有公開可交易的 CDS；Anthropic 為私人公司，查無公開 CDS。AWS 屬於 Amazon，使用 Amazon 的 CDS。</li>"
-           "<li>CDS 數字沒有免費且穩定的自動資料來源，請編輯 <code>cds.csv</code> 新增一行（日期、bp、來源）後重新執行即可更新。</li></ul>")
+           "<li>CDS 沒有免費穩定的報價來源：程式每天從新聞標題自動擷取（標示「新聞自動擷取」，可能誤判，請以原報導為準）；你也可以編輯 <code>cds.csv</code> 手動新增一行，手動資料優先。</li></ul>")
 
 
 def render_us(pg, d):
@@ -396,7 +407,7 @@ def build(data, watch, cfg, out_path):
     nav += [f"<a href='#w{i}'>{E(c)}</a>" for i, c in enumerate(watch)] + ["<a href='#etf'>ETF 持股</a>"]
     pg.add("<nav>" + "".join(nav) + "</nav>")
     render_market(pg, data)
-    render_cds(pg, load_cds(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cds.csv")))
+    render_cds(pg, merge_cds(load_cds(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cds.csv")), data.get("cds_auto", [])))
     render_us(pg, data)
     render_watch(pg, data, watch)
     render_etf(pg, cfg)
