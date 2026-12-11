@@ -1,0 +1,13 @@
+name,ticker,date,cds_bp,source,note
+Microsoft,MSFT,2026-10-28,53,Barclays,5年期 CDS
+Alphabet (Google),GOOGL,2026-10-28,80,Barclays,11/24 另有報導創歷史新高但未公布數字
+Amazon (AWS 母公司),AMZN,2026-10-28,81,Barclays,AWS 為 Amazon 的事業體，無獨立 CDS
+Meta,META,2026-10-28,114,Barclays,
+Meta,META,2026-10-30,124.6,BigGo（不同資料商）,
+Oracle,ORCL,2026-10-30,295.8,BigGo（不同資料商）,
+Oracle,ORCL,2026-11-25,356,S&P Global Market Intelligence／Reuters,創歷史新高；12/4 另有未證實報導約 392
+SpaceX,SPCX,2026-10-20,226,Financial Gurkha 整理,11/24 創歷史新高但未公布數字
+CoreWeave,CRWV,2026-10-30,1087.8,BigGo（不同資料商）,
+CoreWeave,CRWV,2026-11-25,1314,S&P Global Market Intelligence／Reuters,創歷史新高；12/4 另有未證實報導約 1208
+Nebius,NBIS,,,Reuters,無公開可交易的 CDS
+Anthropic,ANT,,,,私人公司，查無公開 CDS（若指的是 Ant Group 也未找到公開報價）
