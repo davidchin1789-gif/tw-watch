@@ -36,6 +36,35 @@ def key_of(*parts):
     return hashlib.sha1("|".join(map(str, parts)).encode("utf-8")).hexdigest()[:16]
 
 
+
+def cds_alerts(cfg, seen):
+    """cds.csv 最新兩筆比較：等級升高、或利差擴大超過門檻（bp 或 %，任一成立）就通報。"""
+    rule = (cfg or {}).get("cds_alert", {})
+    abs_bp = float(rule.get("abs_bp", 50))
+    pct = float(rule.get("pct", 20))
+    out = []
+    for name, tic, latest, prev, _ in render.cds_table_rows(render.load_cds(os.path.join(BASE, "cds.csv"))):
+        if not latest or not prev:
+            continue
+        now_bp, old_bp = float(latest["cds_bp"]), float(prev["cds_bp"])
+        d = now_bp - old_bp
+        lv_now, lv_old = render.cds_level(now_bp), render.cds_level(old_bp)
+        reasons = []
+        if lv_now > lv_old:
+            reasons.append(f"等級升高：{lv_old} {render.LV_NAMES[lv_old]} → {lv_now} {render.LV_NAMES[lv_now]}")
+        if d >= abs_bp or (old_bp > 0 and d / old_bp * 100 >= pct):
+            reasons.append(f"利差擴大 {d:+,.1f} bp（{d / old_bp * 100:+.0f}%）")
+        if not reasons:
+            continue
+        k = f"cds:{name}:{latest['date']}:{now_bp}"
+        if k in seen:
+            continue
+        pd = render.cds_pd5(now_bp) * 100
+        text = (f"⚠️ <b>{ESC(name)} {ESC(tic)}</b>　5Y CDS {now_bp:,.1f} bp（前次 {old_bp:,.1f}，{ESC(prev['date'])}）\n"
+                + "；".join(reasons) + f"\n目前 {lv_now} {render.LV_NAMES[lv_now]}｜隱含 5 年違約機率約 {pd:.0f}%｜資料：{ESC(latest.get('source', ''))}")
+        out.append((k, "信用風險", text))
+    return out
+
 # ---------- 蒐集 ----------
 def collect(data, watch, cfg=None):
     flat = {c: n for cat in watch.values() for c, n in cat.items()}
@@ -139,6 +168,7 @@ def collect(data, watch, cfg=None):
     if nowd.month in (3, 4) and nowd.weekday() == 0:
         new_items.append((f"annual:{nowd.year}:{nowd.isocalendar()[1]}", "年報",
                           "<b>年報提醒</b>　請至 <a href='https://mops.twse.com.tw/'>公開資訊觀測站</a> 查詢追蹤清單年報"))
+    new_items += cds_alerts(cfg, seen)
     data["updated"] = now_str()
     return new_items
 
@@ -161,7 +191,7 @@ def send(text, dry):
 def notify(new_items, dry):
     stamp = datetime.now(S.TZ).strftime("%m/%d %H:%M")
     done = set()
-    for cat in ("重大訊息", "月營收", "季報", "年報", "個股新聞", "美股新聞"):
+    for cat in ("信用風險", "重大訊息", "月營收", "季報", "年報", "個股新聞", "美股新聞"):
         items = [(k, t) for k, c, t in new_items if c == cat]
         if not items:
             continue
