@@ -27,6 +27,44 @@ a{color:var(--link)}ul{margin:6px 0;padding-left:20px;color:var(--muted);font-si
 .btn.primary{background:var(--link);border-color:var(--link);color:var(--bg)}
 .small{font-size:.85rem;color:var(--muted)}.cell li{margin:0 0 4px;color:var(--ink);font-size:.88rem}.cell ul{padding-left:16px;margin:0}
 footer{margin-top:32px;color:var(--muted);font-size:.8rem}
+.lv{display:inline-block;padding:1px 9px;border-radius:999px;font-size:.8rem;font-weight:600;color:#fff;white-space:nowrap}
+.lv1{background:#2e9e5b}.lv2{background:#7aa02e}.lv3{background:#d89a1d}.lv4{background:#e0662b}.lv5{background:#c8322d}
+
+/* ---- 響應式：手機卡片式、電腦表格式 ---- */
+html{-webkit-text-size-adjust:100%}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0;margin-left:-4px;margin-right:-4px}
+tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--head) 35%,transparent)}
+@media (min-width:1100px){main{max-width:1180px}table{font-size:.95rem}}
+@media (max-width:720px){
+  body{font-size:14px;line-height:1.55}
+  main{padding:10px 10px 36px}
+  h1{font-size:1.25rem;margin:4px 0}
+  .meta{font-size:.78rem}
+  h2{font-size:1.02rem;margin:22px 0 8px;padding-left:8px;border-left-width:3px}
+  h3{font-size:.95rem;margin:16px 0 6px}
+  nav{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;gap:6px;padding:6px 2px;margin:0 -2px 12px;scrollbar-width:none}
+  nav::-webkit-scrollbar{display:none}
+  nav a{white-space:nowrap;padding:5px 11px;font-size:.8rem}
+  .bar{gap:6px;margin-bottom:8px}
+  .bar .btn,.bar button,button{min-height:36px;padding:6px 12px;font-size:.85rem;border-radius:8px}
+  .msg{font-size:.75rem;flex-basis:100%}
+  ul{padding-left:18px;font-size:.82rem;margin:6px 0 10px}
+  .wrap{overflow:visible;background:transparent;border:0;margin-bottom:6px}
+  table,thead,tbody,tr,td{display:block;width:100%;min-width:0}
+  thead{display:none}
+  tbody tr{background:var(--surface);border:1px solid var(--line);border-radius:12px;margin:0 0 8px;padding:8px 12px;overflow:hidden}
+  tbody tr:nth-child(even) td{background:transparent}
+  td{padding:3px 0;border:0!important;text-align:left!important;white-space:normal!important;word-break:break-word;font-size:.88rem}
+  td::before{content:attr(data-label);display:block;color:var(--muted);font-size:.7rem;letter-spacing:.02em;margin-bottom:1px}
+  td:first-child,td[data-label="#"]+td{font-size:.98rem;font-weight:600;padding-bottom:5px;margin-bottom:3px;border-bottom:1px solid var(--line)!important}
+  td:first-child::before,td[data-label="#"]+td::before{content:none}
+  td[data-label="#"]{display:none}
+  td.n{display:flex;justify-content:space-between;align-items:baseline;gap:10px;text-align:right!important}
+  td.n::before{margin:0;flex:0 0 auto}
+  td:last-child a{font-size:.82rem}
+  td ul,td.cell ul{padding-left:16px;margin:2px 0;font-size:.85rem}
+  td[data-label=""]::before,td:not([data-label])::before{content:none}
+}
 """
 
 
@@ -149,6 +187,75 @@ def render_market(pg, d):
         pg.add(pg.table(["項目", pc["date"], "較前一日"], rows, nums=(1, 2)))
     else:
         pg.add(missing("Put/Call 比", "https://www.taifex.com.tw/cht/3/pcRatio"))
+
+
+
+LV_NAMES = {1: "低風險", 2: "關注", 3: "警戒", 4: "高風險", 5: "危急"}
+LV_BANDS = [("1 低風險", "< 75 bp", "財務體質強、市場幾乎不擔心違約"), ("2 關注", "75 – 150 bp", "利差偏高，需追蹤現金流與資本支出"),
+            ("3 警戒", "150 – 300 bp", "市場開始明顯計入信用風險"), ("4 高風險", "300 – 600 bp", "接近垃圾債水準，融資成本壓力大"),
+            ("5 危急", "≥ 600 bp", "市場定價已是財務困境（1,000 bp 以上為 distressed）")]
+
+
+def cds_level(bp):
+    return 1 if bp < 75 else 2 if bp < 150 else 3 if bp < 300 else 4 if bp < 600 else 5
+
+
+def cds_pd5(bp, recovery=0.4):
+    import math
+    return 1 - math.exp(-5 * (bp / 10000) / (1 - recovery))
+
+
+def load_cds(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f))
+
+
+def cds_table_rows(rows):
+    """依名稱取最新與前一筆有數字的資料。回傳 [(name,ticker,latest,prev,note)]，保留檔案出現順序。"""
+    order, by = [], {}
+    for r in rows:
+        k = r["name"].strip()
+        if k not in by:
+            order.append(k)
+            by[k] = []
+        by[k].append(r)
+    out = []
+    for k in order:
+        rs = sorted(by[k], key=lambda r: r.get("date") or "")
+        nums_ = [r for r in rs if (r.get("cds_bp") or "").strip()]
+        latest = nums_[-1] if nums_ else None
+        prev = nums_[-2] if len(nums_) > 1 else None
+        out.append((k, rs[-1].get("ticker", ""), latest, prev, rs[-1]))
+    return out
+
+
+def render_cds(pg, rows, bar_html=None):
+    pg.add("<h2 id='cds'>信用風險監控（5 年期 CDS）</h2>" + (bar_html if bar_html is not None else pg.bar("信用風險")))
+    body = []
+    for name, tic, latest, prev, last in cds_table_rows(rows):
+        if latest:
+            bp = float(latest["cds_bp"])
+            lv = cds_level(bp)
+            chg = "—"
+            chg_cls = ""
+            if prev:
+                d = bp - float(prev["cds_bp"])
+                chg, chg_cls = sgn(d, "{:,.1f}"), cls(d)
+            body.append([f"<b>{E(name)}</b> {E(tic)}", td(f"{bp:,.1f}"), td(chg, c=chg_cls),
+                         f"<span class='lv lv{lv}'>{lv} {LV_NAMES[lv]}</span>", td(f"{cds_pd5(bp)*100:,.0f}%"),
+                         E(latest["date"]), E("；".join(x for x in (latest.get("source"), latest.get("note")) if x))])
+        else:
+            body.append([f"<b>{E(name)}</b> {E(tic)}", td("—"), td("—"), "<span class='small'>無法評等</span>", td("—"), "—",
+                         E("；".join(x for x in (last.get("source"), last.get("note")) if x))])
+    pg.add(pg.table(["公司", "5Y CDS (bp)", "較前次 (bp)", "五級風險", "隱含 5 年違約機率", "資料日", "來源／備註"], body, nums=(1, 2, 4)))
+    leg = [[E(a), E(b), E(c)] for a, b, c in LV_BANDS]
+    pg.add("<h3>五級風險標準</h3>" + pg.table(["等級", "5Y CDS 區間", "意義"], leg))
+    pg.add("<ul><li>CDS 是場外交易，各資料商（S&P Global、Markit、Barclays、LSEG）報價不同；表中「較前次」可能比較到不同資料商，只供參考。</li>"
+           "<li>隱含違約機率 = 1 − exp(−5 × 利差 ÷ (1 − 回收率 40%))，為風險中性估算，通常高於實際違約率。</li>"
+           "<li>Nebius 沒有公開可交易的 CDS；Anthropic 為私人公司，查無公開 CDS。AWS 屬於 Amazon，使用 Amazon 的 CDS。</li>"
+           "<li>CDS 數字沒有免費且穩定的自動資料來源，請編輯 <code>cds.csv</code> 新增一行（日期、bp、來源）後重新執行即可更新。</li></ul>")
 
 
 def render_us(pg, d):
@@ -285,17 +392,18 @@ def build(data, watch, cfg, out_path):
     upd = data.get("updated", "")
     pg.add(f"<h1>{E(title)}</h1><p class='meta'>資料更新時間：{E(upd)}（台北時間）　排程：每日 07:00、15:00、21:00</p>")
     pg.add(pg.bar("整頁"))
-    nav = ["<a href='#chip'>籌碼・期貨</a>", "<a href='#us'>美股・新聞</a>"]
+    nav = ["<a href='#chip'>籌碼・期貨</a>", "<a href='#cds'>信用風險</a>", "<a href='#us'>美股・新聞</a>"]
     nav += [f"<a href='#w{i}'>{E(c)}</a>" for i, c in enumerate(watch)] + ["<a href='#etf'>ETF 持股</a>"]
     pg.add("<nav>" + "".join(nav) + "</nav>")
     render_market(pg, data)
+    render_cds(pg, load_cds(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cds.csv")))
     render_us(pg, data)
     render_watch(pg, data, watch)
     render_etf(pg, cfg)
     pg.add("<footer>資料來源：證交所、櫃買中心、期交所、Stooq、Google News；僅為資訊整理，非投資建議。</footer>")
     doc = ("<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'>"
            "<meta name='viewport' content='width=device-width, initial-scale=1, viewport-fit=cover'>"
-           f"<title>{E(title)}</title><style>{CSS}</style></head><body><main>" + "\n".join(pg.parts) + "</main></body></html>")
+           f"<title>{E(title)}</title><style>{CSS}</style></head><body><main>" + "\n".join(pg.parts) + "</main><script> (function(){   var tables=document.querySelectorAll('table');   for(var a=0;a<tables.length;a++){     var t=tables[a],hs=t.querySelectorAll('thead th'),h=[];     for(var i=0;i<hs.length;i++){h.push(hs[i].textContent.trim());}     var rows=t.querySelectorAll('tbody tr');     for(var r=0;r<rows.length;r++){       var cs=rows[r].children;       for(var c=0;c<cs.length;c++){if(h[c]){cs[c].setAttribute('data-label',h[c]);}}     }   } })(); </script></body></html>")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(doc)

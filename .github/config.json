@@ -24,6 +24,20 @@
     "semiconductor",
     "AI",
     "Huang",
-    "export controls"
-  ]
+    "export controls",
+    "CDS",
+    "credit default swap",
+    "CoreWeave",
+    "Oracle",
+    "Nebius",
+    "SpaceX",
+    "Meta",
+    "Amazon",
+    "Alphabet",
+    "Microsoft"
+  ],
+  "cds_alert": {
+    "abs_bp": 50,
+    "pct": 20
+  }
 }
