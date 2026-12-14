@@ -265,8 +265,86 @@ def render_cds(pg, rows, bar_html=None):
     pg.add("<h3>五級風險標準</h3>" + pg.table(["等級", "5Y CDS 區間", "意義"], leg))
     pg.add("<ul><li>CDS 是場外交易，各資料商（S&P Global、Markit、Barclays、LSEG）報價不同；表中「較前次」可能比較到不同資料商，只供參考。</li>"
            "<li>隱含違約機率 = 1 − exp(−5 × 利差 ÷ (1 − 回收率 40%))，為風險中性估算，通常高於實際違約率。</li>"
-           "<li>Nebius 沒有公開可交易的 CDS；Anthropic 為私人公司，查無公開 CDS。AWS 屬於 Amazon，使用 Amazon 的 CDS。</li>"
+           "<li>Nebius 沒有公開可交易的 CDS；Anthropic 查無公開 CDS 報價。AWS 屬於 Amazon，使用 Amazon 的 CDS。</li>"
            "<li>CDS 沒有免費穩定的報價來源：程式每天從新聞標題自動擷取（標示「新聞自動擷取」，可能誤判，請以原報導為準）；你也可以編輯 <code>cds.csv</code> 手動新增一行，手動資料優先。</li></ul>")
+
+
+
+FIN_ORDER = ["Microsoft", "Alphabet (Google)", "Amazon (AWS 母公司)", "Meta", "Oracle", "CoreWeave"]
+HYPER4 = FIN_ORDER[:4]
+
+
+def load_fin_seed(path):
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            def g(k):
+                v = (r.get(k) or "").strip()
+                return float(v) * 1e9 if v else None
+            out[r["name"].strip()] = {"period": r.get("period", ""), "revenue": g("revenue_bn"), "capex": g("capex_bn"),
+                                      "ocf": g("ocf_bn"), "op_income": g("op_income_bn"), "src": "手動備援"}
+    return out
+
+
+def fin_table_rows(data, seed):
+    rows = dict(seed)
+    for name, f in (data.get("financials") or {}).items():
+        if f.get("revenue") is not None and f.get("capex") is not None and f.get("ocf") is not None:
+            rows[name] = {**f, "capex": abs(f["capex"]), "src": "SEC EDGAR",
+                          "period": f"{f['period']}（{f.get('fp') or ''}）"}
+    return rows
+
+
+def render_fin(pg, data, seed_path, cds_rows, bar_html=None):
+    pg.add("<h3>最新一季財報 × CDS（加總與平均）</h3>" + (bar_html if bar_html is not None else pg.bar("財報")))
+    rows = fin_table_rows(data, load_fin_seed(seed_path))
+    cds_latest = {n: float(l["cds_bp"]) for n, _, l, _, _ in cds_table_rows(cds_rows) if l}
+    names = [n for n in FIN_ORDER if n in rows]
+    if not names:
+        pg.add("<p class='small'>這次沒有取得財報資料。</p>")
+        return
+
+    def calc(n):
+        f = rows[n]
+        rev, cap, ocf = f["revenue"], f["capex"], f["ocf"]
+        return {"rev": rev, "cap": cap, "ocf": ocf, "fcf": ocf - cap, "cap_rev": cap / rev * 100, "cap_ocf": cap / ocf * 100 if ocf else None,
+                "opm": (f.get("op_income") / rev * 100) if f.get("op_income") is not None else None,
+                "debt": f.get("debt"), "cash": f.get("cash"), "cds": cds_latest.get(n)}
+    c = {n: calc(n) for n in names}
+    body = []
+    for n in names:
+        v = c[n]
+        f = rows[n]
+        body.append([f"<b>{E(n)}</b>", E(f.get("period", "")), td(f"{v['rev']/1e9:,.1f}"), td(f"{v['cap']/1e9:,.1f}"), td(f"{v['ocf']/1e9:,.1f}"),
+                     td(sgn(v["fcf"] / 1e9, "{:,.1f}"), c=cls(v["fcf"])), td(f"{v['cap_rev']:,.0f}%"),
+                     td("—" if v["cap_ocf"] is None else f"{v['cap_ocf']:,.0f}%"), td("—" if v["opm"] is None else f"{v['opm']:,.0f}%"),
+                     td("—" if v["debt"] is None else f"{v['debt']/1e9:,.1f}"), td("—" if v["cds"] is None else f"{v['cds']:,.0f}"), E(f.get("src", ""))])
+
+    def summary(label, group):
+        g = [c[n] for n in group if n in c]
+        if not g:
+            return
+        k = len(g)
+        tot = lambda key: sum(x[key] for x in g)
+        avg = lambda key: (lambda vs: sum(vs) / len(vs) if vs else None)([x[key] for x in g if x[key] is not None])
+        fmt = lambda x, p="{:,.1f}": "—" if x is None else p.format(x)
+        debts = [x["debt"] for x in g if x["debt"] is not None]
+        body.append([f"<b>{E(label)}合計（{k} 家）</b>", "", td(fmt(tot('rev') / 1e9)), td(fmt(tot('cap') / 1e9)), td(fmt(tot('ocf') / 1e9)),
+                     td(sgn(tot('fcf') / 1e9, "{:,.1f}"), c=cls(tot('fcf'))), td(f"{tot('cap') / tot('rev') * 100:,.0f}%"),
+                     td(f"{tot('cap') / tot('ocf') * 100:,.0f}%"), td("—"), td(fmt(sum(debts) / 1e9) if debts else "—"), td("—"), ""])
+        body.append([f"<b>{E(label)}平均（{k} 家）</b>", "", td(fmt(tot('rev') / k / 1e9)), td(fmt(tot('cap') / k / 1e9)), td(fmt(tot('ocf') / k / 1e9)),
+                     td(sgn(tot('fcf') / k / 1e9, "{:,.1f}"), c=cls(tot('fcf'))), td(fmt(avg('cap_rev'), "{:,.0f}%")), td(fmt(avg('cap_ocf'), "{:,.0f}%")),
+                     td(fmt(avg('opm'), "{:,.0f}%")), td(fmt(sum(debts) / len(debts) / 1e9) if debts else "—"), td(fmt(avg('cds'), "{:,.1f}")), ""])
+    summary("四大雲端" if len(names) > 4 else "", HYPER4)
+    if len(names) > 4:
+        summary("全部", names)
+    pg.add(pg.table(["公司", "最近一季", "營收（十億美元）", "資本支出", "營運現金流", "自由現金流", "資本支出／營收", "資本支出／營運現金流",
+                     "營業利益率", "債務", "5Y CDS（bp）", "來源"], body, nums=range(2, 11)))
+    pg.add("<ul><li>單位為十億美元；自由現金流 = 營運現金流 − 資本支出。合計為加總，平均為簡單平均；比率的合計用總額相除，平均則是各家比率的平均，兩者會略有差異。</li>"
+           "<li>財報數字優先使用美國證券交易委員會（SEC EDGAR）的公開財報資料，單季由累計數字相減而得；取不到時用 financials.csv 的手動備援資料。"
+           "各家資本支出口徑不同（是否含融資租賃等），Oracle 與 CoreWeave 財年或業務型態不同，跨公司比較僅供參考。</li></ul>")
 
 
 def render_us(pg, d):
@@ -407,7 +485,10 @@ def build(data, watch, cfg, out_path):
     nav += [f"<a href='#w{i}'>{E(c)}</a>" for i, c in enumerate(watch)] + ["<a href='#etf'>ETF 持股</a>"]
     pg.add("<nav>" + "".join(nav) + "</nav>")
     render_market(pg, data)
-    render_cds(pg, merge_cds(load_cds(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cds.csv")), data.get("cds_auto", [])))
+    _base = os.path.dirname(os.path.abspath(__file__))
+    _cds_rows = merge_cds(load_cds(os.path.join(_base, "cds.csv")), data.get("cds_auto", []))
+    render_cds(pg, _cds_rows)
+    render_fin(pg, data, os.path.join(_base, "financials.csv"), _cds_rows)
     render_us(pg, data)
     render_watch(pg, data, watch)
     render_etf(pg, cfg)

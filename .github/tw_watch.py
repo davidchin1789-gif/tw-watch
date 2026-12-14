@@ -172,7 +172,9 @@ def collect(data, watch, cfg=None):
         manual = render.load_cds(os.path.join(BASE, "cds.csv"))
         store = data.setdefault("cds_auto", [])
         known = {(a["name"], a["date"], a["cds_bp"]) for a in store}
-        for a in S.fetch_cds_news():
+        cand = S.fetch_irates() + S.fetch_cds_news()
+        S.log(f"[info] CDS 候選：irates.today {sum(1 for a in cand if 'irates' in a['source'])} 筆、新聞 {sum(1 for a in cand if 'irates' not in a['source'])} 筆")
+        for a in cand:
             base = [float(r["cds_bp"]) for r in sorted(manual + store, key=lambda r: r.get("date") or "")
                     if r["name"] == a["name"] and (r.get("cds_bp") or "").strip()]
             if base and not (base[-1] / 3 <= float(a["cds_bp"]) <= base[-1] * 3):
@@ -183,6 +185,15 @@ def collect(data, watch, cfg=None):
         data["cds_auto"] = sorted(store, key=lambda a: a["date"])[-120:]
         S.log(f"[info] CDS 自動擷取：累計 {len(data['cds_auto'])} 筆")
         new_items += cds_alerts(cfg, seen, data["cds_auto"])
+        fin = S.fetch_sec_financials((cfg or {}).get("sec_user_agent"))
+        S.log(f"[info] SEC 財報：{len(fin)} 家")
+        fstore = data.setdefault("financials", {})
+        for name, f in fin.items():
+            fstore[name] = f
+            k = f"fin:{name}:{f['period']}"
+            if k not in seen and f.get("revenue") is not None:
+                bn = lambda v: "—" if v is None else f"{v / 1e9:,.1f}"
+                new_items.append((k, "美股財報", f"<b>{ESC(name)}</b>　{ESC(f['period'])}（{ESC(f.get('fp', ''))}）最新一季：營收 {bn(f.get('revenue'))}、營運現金流 {bn(f.get('ocf'))}、資本支出 {bn(abs(f['capex']) if f.get('capex') is not None else None)}、自由現金流 {bn(f.get('fcf'))}（十億美元）"))
     except Exception as e:      # 信用風險通知出錯時不要讓整個更新失敗
         S.log(f"[warn] 信用風險通知略過：{e!r}（請確認 render.py、cds.csv 都是最新版）")
     data["updated"] = now_str()
@@ -207,7 +218,7 @@ def send(text, dry):
 def notify(new_items, dry):
     stamp = datetime.now(S.TZ).strftime("%m/%d %H:%M")
     done = set()
-    for cat in ("信用風險", "重大訊息", "月營收", "季報", "年報", "個股新聞", "美股新聞"):
+    for cat in ("信用風險", "重大訊息", "月營收", "季報", "美股財報", "年報", "個股新聞", "美股新聞"):
         items = [(k, t) for k, c, t in new_items if c == cat]
         if not items:
             continue
@@ -239,6 +250,8 @@ def selftest():
         ("OpenAPI 季報", lambda: S.get_json(S.EP["income"][0])),
         ("新聞 RSS", lambda: S.rss("台積電 when:7d")),
         ("CNBC/CNN 新聞", S.fetch_us_news),
+        ("irates.today CDS", S.fetch_irates),
+        ("SEC EDGAR 財報", lambda: S.fetch_sec_financials(json.load(open(os.path.join(BASE, "config.json"), encoding="utf-8")).get("sec_user_agent"))),
     ]
     for name, fn in checks:
         try:

@@ -727,7 +727,12 @@ def fetch_cds_news(days=7):
     seen_titles = set()
     for name, meta in CDS_TARGETS.items():
         al = meta["aliases"][0]
-        for it in rss(f'"{al}" (CDS OR "credit default swap") "basis points" when:{days}d', max_age_h=24 * days, limit=20):
+        queries = [f'"{al}" (CDS OR "credit default swap") "basis points" when:{days}d',
+                   f'"{al}" CDS DTCC "Capex Report" when:{days}d']
+        items = []
+        for q in queries:
+            items += rss(q, max_age_h=24 * days, limit=20)
+        for it in items:
             if it["title"] in seen_titles:
                 continue
             seen_titles.add(it["title"])
@@ -739,3 +744,163 @@ def fetch_cds_news(days=7):
                                   "note": it["title"][:90], "link": it["link"], "auto": "1"}
         time.sleep(0.6)
     return list(found.values())
+
+
+# ---------- irates.today：SEC 掉期申報（DTCC 公開成交帶）每日 5 年期 CDS ----------
+IRATES_SLUGS = {"Microsoft": "microsoft", "Alphabet (Google)": "alphabet", "Amazon (AWS 母公司)": "amazon",
+                "Meta": "meta", "Oracle": "oracle", "CoreWeave": "coreweave"}
+IRATES_SOURCE = "irates.today（SEC 掉期申報／DTCC 成交帶）"
+
+
+def _irates_rows_from_html(text):
+    """解析頁面中的『Daily record』表格：日期 | 5y CDS bp | 成交筆數 ...；回傳 [(date, bp, prints)]（只含有 5 年期報價的日子）。"""
+    rows = []
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I):
+        cells = [re.sub(r"<[^>]+>", "", c).strip() for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S | re.I)]
+        if cells:
+            rows.append(cells)
+    if not rows:                                   # 頁面若是 markdown 風格的 | 分隔表格
+        for line in text.splitlines():
+            if line.lstrip().startswith("|"):
+                rows.append([c.strip() for c in line.strip().strip("|").split("|")])
+    out = []
+    for c in rows:
+        if len(c) >= 2 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", c[0]):
+            bp = num(c[1])
+            if bp is not None:
+                out.append((c[0], bp, c[2] if len(c) > 2 else ""))
+    return out
+
+
+def _irates_rows_from_csv(text):
+    rows = list(csv.reader(io.StringIO(text)))
+    if len(rows) < 2:
+        return []
+    hdr = [h.strip().lower() for h in rows[0]]
+    di = next((i for i, h in enumerate(hdr) if "date" in h), None)
+    bi = next((i for i, h in enumerate(hdr) if ("5y" in h or "cds" in h or "bp" in h) and "print" not in h and "notional" not in h), None)
+    pi = next((i for i, h in enumerate(hdr) if "print" in h), None)
+    if di is None or bi is None:
+        return []
+    out = []
+    for r in rows[1:]:
+        if len(r) > max(di, bi):
+            bp = num(r[bi])
+            if bp is not None and re.fullmatch(r"\d{4}-\d{2}-\d{2}", r[di].strip()):
+                out.append((r[di].strip(), bp, r[pi] if pi is not None and len(r) > pi else ""))
+    return out
+
+
+def fetch_irates(keep=3):
+    """每家公司取最近 keep 個有 5 年期成交的日子（越舊越前），回傳 CDS 資料列清單。"""
+    out = []
+    for name, slug in IRATES_SLUGS.items():
+        pts = []
+        r = _get(f"https://irates.today/name/{slug}.csv")
+        if r is not None and "<html" not in r.text[:200].lower():
+            pts = _irates_rows_from_csv(r.text)
+        if not pts:
+            r = _get(f"https://irates.today/name/{slug}.html")
+            if r is not None:
+                pts = _irates_rows_from_html(r.text)
+        pts.sort()
+        for d, bp, prints in pts[-keep:]:
+            out.append({"name": name, "ticker": CDS_TARGETS[name]["ticker"], "date": d, "cds_bp": f"{bp:g}",
+                        "source": IRATES_SOURCE, "note": (f"5年期成交 {prints} 筆" if str(prints).strip() else ""),
+                        "link": f"https://irates.today/name/{slug}.html", "auto": "1"})
+        time.sleep(0.5)
+    return out
+
+
+# ---------- 美股季報：SEC EDGAR XBRL（官方、免費、需在 User-Agent 留聯絡信箱）----------
+SEC_CIK = {"Microsoft": "0000789019", "Alphabet (Google)": "0001652044", "Amazon (AWS 母公司)": "0001018724",
+           "Meta": "0001326801", "Oracle": "0001341439", "CoreWeave": "0001769628"}
+SEC_TAGS = {
+    "revenue": ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"],
+    "op_income": ["OperatingIncomeLoss"],
+    "ocf": ["NetCashProvidedByUsedInOperatingActivities"],
+    "capex": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"],
+    "interest": ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt"],
+}
+SEC_INSTANT = {"cash": ["CashAndCashEquivalentsAtCarryingValue"],
+               "debt": ["LongTermDebt", "LongTermDebtNoncurrent", "DebtLongtermAndShorttermCombinedAmount"]}
+
+
+def _d(x):
+    return datetime.strptime(x, "%Y-%m-%d")
+
+
+def _facts(cf, tags, unit="USD"):
+    for tag in tags:
+        for ns in ("us-gaap", "ifrs-full"):
+            node = cf.get("facts", {}).get(ns, {}).get(tag)
+            if node and unit in node.get("units", {}):
+                f = [x for x in node["units"][unit] if x.get("form") in ("10-Q", "10-K") and x.get("end")]
+                if f:
+                    return f
+    return []
+
+
+def _quarter_value(facts, end):
+    """單季數值：財報若直接給 3 個月數字就用；現金流等累計數字（YTD／全年）則減去上一個累計。"""
+    disc = [f for f in facts if f["end"] == end and f.get("start") and 80 <= (_d(end) - _d(f["start"])).days <= 100]
+    if disc:
+        return max(disc, key=lambda f: f.get("filed", ""))["val"]
+    cum = [f for f in facts if f["end"] == end and f.get("start") and (_d(end) - _d(f["start"])).days > 100]
+    if not cum:
+        return None
+    c = max(cum, key=lambda f: f.get("filed", ""))
+    prev = [f for f in facts if f.get("start") == c["start"] and f["end"] < end and 80 <= (_d(end) - _d(f["end"])).days <= 100]
+    if not prev:
+        return None
+    p = max(prev, key=lambda f: (f["end"], f.get("filed", "")))
+    return c["val"] - p["val"]
+
+
+def _instant(facts_all, end):
+    inst = [f for f in facts_all if not f.get("start")]
+    at = [f for f in inst if f["end"] == end]
+    pool = at or sorted(inst, key=lambda f: f["end"])[-1:]
+    return max(pool, key=lambda f: f.get("filed", ""))["val"] if pool else None
+
+
+def parse_sec_company(cf):
+    """從 companyfacts JSON 取出最近一季的營收、營業利益、營運現金流、資本支出、利息費用、現金、債務（單位：美元）。"""
+    ocf = _facts(cf, SEC_TAGS["ocf"])
+    if not ocf:
+        return None
+    end = max(f["end"] for f in ocf)
+    out = {"period": end}
+    for key in ("revenue", "op_income", "ocf", "capex", "interest"):
+        out[key] = _quarter_value(_facts(cf, SEC_TAGS[key]), end)
+    for key, tags in SEC_INSTANT.items():
+        node_facts = []
+        for tag in tags:
+            node_facts = [x for x in cf.get("facts", {}).get("us-gaap", {}).get(tag, {}).get("units", {}).get("USD", []) if x.get("end")]
+            if node_facts:
+                break
+        out[key] = _instant(node_facts, end) if node_facts else None
+    if out.get("ocf") is not None and out.get("capex") is not None:
+        out["fcf"] = out["ocf"] - abs(out["capex"])
+    fy = [f for f in ocf if f["end"] == end]
+    out["fp"] = (fy[-1].get("fp") or "") if fy else ""
+    out["fy"] = (fy[-1].get("fy") or "") if fy else ""
+    return out
+
+
+def fetch_sec_financials(user_agent=None):
+    ua = user_agent or "tw-watch contact@example.com"
+    out = {}
+    for name, cik in SEC_CIK.items():
+        try:
+            r = requests.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json",
+                             headers={"User-Agent": ua, "Accept-Encoding": "gzip, deflate"}, timeout=60)
+            r.raise_for_status()
+            res = parse_sec_company(r.json())
+        except Exception as e:
+            log(f"[warn] SEC 財報 {name} 取得失敗：{e}")
+            res = None
+        if res:
+            out[name] = res
+        time.sleep(0.4)       # SEC 限制每秒 10 次以內
+    return out

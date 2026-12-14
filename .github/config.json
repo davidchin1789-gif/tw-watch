@@ -39,5 +39,6 @@
   "cds_alert": {
     "abs_bp": 50,
     "pct": 20
-  }
+  },
+  "sec_user_agent": "tw-watch 你的信箱@example.com"
 }
