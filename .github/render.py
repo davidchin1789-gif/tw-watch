@@ -405,7 +405,22 @@ def render_watch(pg, d, watch):
 
 
 def _isstock(n):
-    return bool(re.search(r"\((\d{4})\)$", n))
+    return bool(re.search(r"\((\d{4,6}|[A-Za-z0-9\-]+\.(?!TF\))[A-Za-z]{2,3})\)$", n))
+
+
+def _foreign(n):
+    m = re.search(r"\(([^()]*)\)$", n)
+    return bool(m and "." in m.group(1) and not m.group(1).endswith(".TF"))
+
+
+def _chg(r):
+    v = int(float(r[4] or 0))
+    return v if _foreign(r[0]) else v // 1000
+
+
+def _hold(r):
+    v = float(r[2])
+    return f"{v:,.0f}" if _foreign(r[0]) else f"{v / 1000:,.0f}"
 
 
 def _split(n):
@@ -428,19 +443,69 @@ def parse_etf_csv(path):
     return rows
 
 
-def render_etf(pg, cfg):
-    pg.add("<h2 id='etf'>主動式 ETF 持股變動（前 20 大）</h2>" + pg.bar("ETF"))
+def _etf_files(cfg):
     d = cfg.get("etf_dir", "etf")
     base = os.path.dirname(os.path.abspath(__file__))
     d = d if os.path.isabs(d) else os.path.join(base, d)
+    found = {}
+    for code in cfg.get("etf_names", {}):
+        files = sorted(glob.glob(os.path.join(d, f"{code.lower()}-*.csv")))
+        if files:
+            found[code] = files[-1]
+    return found
+
+
+def _etf_title(path, fallback):
+    """CSV 第一行通常是『持股狀況-主動統一台股增長(00981A)』，從這裡取名稱。"""
+    try:
+        raw = open(path, "rb").read()
+        for enc in ("utf-8-sig", "cp950"):
+            try:
+                line = raw.decode(enc).splitlines()[0]
+                break
+            except Exception:
+                continue
+        m = re.search(r"持股狀況[-－](.*?)\(", line)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    except Exception:
+        pass
+    return fallback
+
+
+def render_etf_overview(pg, cfg, files=None):
+    """依設定的順序列出所有 ETF 與資料狀態（有資料的顯示買賣檔數）。"""
+    files = files if files is not None else _etf_files(cfg)
+    notes = cfg.get("etf_notes", {})
+    body = []
+    for i, (code, name) in enumerate(cfg.get("etf_names", {}).items(), 1):
+        path = files.get(code)
+        if path:
+            rows = parse_etf_csv(path)
+            stocks = [x for x in rows if _isstock(x[0])]
+            buys = sum(1 for x in stocks if x[5] in ("加碼", "新增持有"))
+            sells = sum(1 for x in stocks if x[5] in ("減碼", "出清持股"))
+            date = re.search(r"-(\d{8})", os.path.basename(path)).group(1)
+            body.append([str(i), f"<b>{E(code)}</b>", E(_etf_title(path, name)), f"{date[:4]}/{date[4:6]}/{date[6:]}",
+                         td(str(len(stocks))), td(str(buys), c="up" if buys else ""), td(str(sells), c="dn" if sells else ""), "有資料"])
+        else:
+            st = "尚無資料：請上傳 " + f"{code.lower()}-YYYYMMDD.csv" + (f"（{notes[code]}）" if notes.get(code) else "")
+            body.append([str(i), f"<b>{E(code)}</b>", E(name or "（名稱待確認）"), "—", td("—"), td("—"), td("—"), E(st)])
+    pg.add("<h3>ETF 清單與資料狀態</h3>" + pg.table(["#", "代號", "名稱", "資料日", "個股數", "買進檔數", "賣出檔數", "狀態"], body, nums=(4, 5, 6)))
+
+
+def render_etf(pg, cfg):
+    pg.add("<h2 id='etf'>主動式 ETF 持股變動（前 20 大）</h2>" + pg.bar("ETF"))
+    files = _etf_files(cfg)
+    render_etf_overview(pg, cfg, files)
     names = cfg.get("etf_names", {})
     any_ = False
-    for code, title in names.items():
-        files = sorted(glob.glob(os.path.join(d, f"{code}-*.csv")))
-        if not files:
+    for code, fallback in names.items():
+        path = files.get(code)
+        if not path:
             continue
         any_ = True
-        path = files[-1]
+        title = _etf_title(path, fallback)
         date = re.search(r"-(\d{8})", os.path.basename(path)).group(1)
         rows = parse_etf_csv(path)
         stocks = [r for r in rows if _isstock(r[0])]
@@ -449,10 +514,10 @@ def render_etf(pg, cfg):
         body = []
         for i, r in enumerate(top, 1):
             c, nm = _split(r[0])
-            dl = int(float(r[4] or 0)) // 1000
-            body.append([str(i), f"{E(c)} {E(nm)}", td(f"{r[1]}%"), td(f"{float(r[2])/1000:,.0f}"), td(sgn(float(r[3]), "{:,.2f}"), c=cls(float(r[3]))),
+            dl = _chg(r)
+            body.append([str(i), f"{E(c)} {E(nm)}", td(f"{r[1]}%"), td(_hold(r)), td(sgn(float(r[3]), "{:,.2f}"), c=cls(float(r[3]))),
                          td(sgn(dl) if dl else "—", c=cls(dl))])
-        pg.add(pg.table(["#", "代號・名稱", "權重", "持股（張）", "權重增減", "當日增減（張）"], body, nums=(2, 3, 4, 5)))
+        pg.add(pg.table(["#", "代號・名稱", "權重", "持股（張；海外個股為股）", "權重增減", "當日增減（張；海外為股）"], body, nums=(2, 3, 4, 5)))
         ch = [r for r in stocks if r[5] in ("加碼", "減碼", "出清持股", "新增持有")]
         order = {"新增持有": 0, "加碼": 1, "減碼": 2, "出清持股": 3}
         lab = {"加碼": "買進（加碼）", "減碼": "賣出（減碼）", "出清持股": "賣出（出清）", "新增持有": "買進（新增）"}
@@ -463,10 +528,10 @@ def render_etf(pg, cfg):
             if r[5] == "出清持股":
                 body.append([f"<span class='dn'>{lab[r[5]]}</span>", f"{E(c)} {E(nm)}", td("出清", c="dn"), td("0"), td("0%")])
             else:
-                dl = int(float(r[4])) // 1000
+                dl = _chg(r)
                 body.append([f"<span class='{'up' if buy else 'dn'}'>{lab[r[5]]}</span>", f"{E(c)} {E(nm)}", td(sgn(dl), c="up" if buy else "dn"),
-                             td(f"{float(r[2])/1000:,.0f}"), td(f"{r[1]}%")])
-        pg.add(pg.table([f"{code.upper()} 全部買賣", "代號・名稱", "增減（張）", "持股（張）", "權重"], body, nums=(2, 3, 4)))
+                             td(_hold(r)), td(f"{r[1]}%")])
+        pg.add(pg.table([f"{code.upper()} 全部買賣", "代號・名稱", "增減（張；海外為股）", "持股（張；海外為股）", "權重"], body, nums=(2, 3, 4)))
         der = [r for r in rows if not _isstock(r[0])]
         if der:
             body = [[E(r[0]), td(f"{r[1]}%"), td(f"{float(r[2]):,.0f}"), td(sgn(float(r[4] or 0)))] for r in der if r[5] != "出清持股"]
