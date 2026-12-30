@@ -15,13 +15,13 @@
      "net": -210597621.0
     },
     "投信": {
-     "buy": 20419773141.0,
-     "sell": 18927486893.0,
-     "net": 1492286248.0
+     "buy": 21015463522.0,
+     "sell": 19055358393.0,
+     "net": 1960105129.0
     },
     "外資及陸資": {
-     "buy": 166269238910.0,
-     "sell": 182710219573.0,
+     "buy": 170642924336.0,
+     "sell": 187083904999.0,
      "net": -16440980663.0
     },
     "外資自營商": {
@@ -30,9 +30,9 @@
      "net": 0.0
     },
     "合計": {
-     "buy": 198655293505.0,
-     "sell": 207199002596.0,
-     "net": -8543709091.0
+     "buy": 203624669312.0,
+     "sell": 211700559522.0,
+     "net": -8075890210.0
     }
    }
   },
@@ -40,8 +40,8 @@
    "date": "2026-12-30",
    "data": {
     "外資及陸資": {
-     "buy": 45503088288.0,
-     "sell": 52749813942.0,
+     "buy": 45532880288.0,
+     "sell": 52779605942.0,
      "net": -7246725654.0
     },
     "外資自營商": {
@@ -50,9 +50,9 @@
      "net": 0.0
     },
     "投信": {
-     "buy": 6578447548.0,
-     "sell": 2308598110.0,
-     "net": 4269849438.0
+     "buy": 6605547548.0,
+     "sell": 2420305261.0,
+     "net": 4185242287.0
     },
     "自營商": {
      "buy": 3367520051.0,
@@ -70,21 +70,21 @@
      "net": -31857666.0
     },
     "合計": {
-     "buy": 55449055887.0,
-     "sell": 57915314936.0,
-     "net": -2466259049.0
+     "buy": 55505947887.0,
+     "sell": 58056814087.0,
+     "net": -2550866200.0
     }
    }
   },
   "twse_margin": {
-   "date": "2026-12-29",
+   "date": "2026-12-30",
    "data": {
-    "margin_lots": 8497933.0,
-    "margin_lots_chg": -45259.0,
-    "short_lots": 217803.0,
-    "short_lots_chg": -521.0,
-    "margin_amt": 418522545000.0,
-    "margin_amt_chg": 788807000.0
+    "margin_lots": 8533190.0,
+    "margin_lots_chg": 35260.0,
+    "short_lots": 211361.0,
+    "short_lots_chg": -6442.0,
+    "margin_amt": 420268850000.0,
+    "margin_amt_chg": 1746305000.0
    }
   },
   "tpex_margin": {
@@ -2310,11 +2310,6 @@
     "title": "AI晶片帶動技術升級潮精測全力搶攻高階測試商機| MoneyDJ理財網 - LINE TODAY",
     "link": "https://news.google.com/rss/articles/CBMiVkFVX3lxTFBaTFpBVGZjcHh5UDVnZTloU0RhSlRCdTRKWFdCVVVBYUd1eXFRc3hWWS1KWG82NnpGMDN5UHlYVUZadExlU1JQWTBzTXJRS0I0c2l0VGh3?oc=5",
     "ts": "2026-12-28T12:05:54+08:00"
-   },
-   {
-    "title": "【即時新聞】精測受惠AI與HPC強勁測試需求，探針卡營收大爆發，獲利上看82.8元！ - CMoney投資網誌",
-    "link": "https://news.google.com/rss/articles/CBMikAFBVV95cUxOSEtHdVY1Ukl0Q21jTkE4Z2UtVkNFVHRjOWxfWU1IVmRaRzhOa1M0SFVSTFZmWGZQMHVDZ2VndWszX01Id21WS2RqaVYzaEsyUVNrMFJZZzVfS3FaMmtHako3M05EVGF0WkdBcHpieWYzTjdRdmx6RlJuQjk2a2pycEdIVWtLOUw2aHR4Q1d5aUk?oc=5",
-    "ts": "2026-12-27T18:43:02+08:00"
    }
   ],
   "6515": [
@@ -2691,8 +2686,78 @@
    }
   ]
  },
- "updated": "2026-12-30 15:58",
+ "updated": "2026-12-30 21:59",
  "us_src_news": [
+  {
+   "source": "CNBC",
+   "title": "Trump's Cuba strikes raise stakes for Rubio in 2028",
+   "link": "https://www.cnbc.com/2026/12/30/trump-cuba-rubio-vance-2028-republican-megadonors.html",
+   "ts": "2026-12-30T21:48:53+08:00",
+   "hit": false
+  },
+  {
+   "source": "CNBC",
+   "title": "Stocks making the biggest moves Wednesday: Johnson & Johnson, Okta, NRG & more",
+   "link": "https://www.cnbc.com/2026/12/30/stocks-moving-the-most-today-live-updates.html",
+   "ts": "2026-12-30T21:42:47+08:00",
+   "hit": false
+  },
+  {
+   "source": "CNBC",
+   "title": "Oracle lines up to $15.7 billion from Broadcom for OpenAI chips, report says",
+   "link": "https://www.cnbc.com/2026/12/30/oracle-broadcom-financing-openai-chips.html",
+   "ts": "2026-12-30T21:33:31+08:00",
+   "hit": true
+  },
+  {
+   "source": "CNBC",
+   "title": "S&P 500 futures edge higher as Santa rally wavers, traders brace for Fed minutes: Live updates",
+   "link": "https://www.cnbc.com/2026/12/29/stock-market-today-live-updates.html",
+   "ts": "2026-12-30T21:28:21+08:00",
+   "hit": true
+  },
+  {
+   "source": "CNBC",
+   "title": "Bombshell court ruling takes down one of crypto’s hottest trades",
+   "link": "https://www.cnbc.com/2026/12/30/bombshell-court-ruling-takes-down-one-of-cryptos-hottest-trades.html",
+   "ts": "2026-12-30T21:25:09+08:00",
+   "hit": false
+  },
+  {
+   "source": "CNBC",
+   "title": "NRG Energy to build $3.2 billion Texas plant under 15-year AI hyperscaler deal",
+   "link": "https://www.cnbc.com/2026/12/30/nrg-energy-to-build-3point2-billion-texas-plant-under-15-year-ai-hyperscaler-deal.html",
+   "ts": "2026-12-30T21:15:44+08:00",
+   "hit": true
+  },
+  {
+   "source": "CNBC",
+   "title": "The 2027 chart outlook: Markets show signs of improvement, but they're not out of the woods",
+   "link": "https://www.cnbc.com/2026/12/30/sp-500-2027-stock-market-technical-outlook.html",
+   "ts": "2026-12-30T20:05:08+08:00",
+   "hit": false
+  },
+  {
+   "source": "CNBC",
+   "title": "After years of waiting, some rare disease patients got first treatments this year",
+   "link": "https://www.cnbc.com/2026/12/30/some-rare-disease-patients-got-first-approved-treatments-this-year.html",
+   "ts": "2026-12-30T19:00:02+08:00",
+   "hit": false
+  },
+  {
+   "source": "CNBC",
+   "title": "Claude Desktop privacy backlash tests Anthropic’s safety pitch",
+   "link": "https://www.cnbc.com/2026/12/30/anthropic-claude-privacy-backlash.html",
+   "ts": "2026-12-30T18:31:09+08:00",
+   "hit": false
+  },
+  {
+   "source": "CNBC",
+   "title": "From diamonds to wine, luxury investments are in a downturn — but 'emotional dividends' are paying out",
+   "link": "https://www.cnbc.com/2026/12/30/luxury-collectibles-investment-emotional-yield.html",
+   "ts": "2026-12-30T18:13:40+08:00",
+   "hit": false
+  },
   {
    "source": "CNBC",
    "title": "Asian bank cyberattacks led to $20 million in unauthorized transfers. Customers could face longer waits",
@@ -2702,65 +2767,9 @@
   },
   {
    "source": "CNBC",
-   "title": "Treasury yields edge higher ahead of Fed minutes, as traders weigh a January hike",
-   "link": "https://www.cnbc.com/2026/12/30/us-treasurys-bonds-yields.html",
-   "ts": "2026-12-30T15:49:43+08:00",
-   "hit": true
-  },
-  {
-   "source": "CNBC",
    "title": "The boldest bitcoin predictions for 2027 are in — from $25,000 to $150,000",
    "link": "https://www.cnbc.com/2026/12/30/bitcoin-price-predictions-2027.html",
    "ts": "2026-12-30T14:44:35+08:00",
-   "hit": false
-  },
-  {
-   "source": "CNBC",
-   "title": "Oracle lines up to $15.7 billion from Broadcom for OpenAI chips, report says",
-   "link": "https://www.cnbc.com/2026/12/30/oracle-broadcom-financing-openai-chips.html",
-   "ts": "2026-12-30T14:23:11+08:00",
-   "hit": true
-  },
-  {
-   "source": "CNBC",
-   "title": "Trump says patience with 'Cuban dictatorship is not unlimited' as UN chief condemns American strikes",
-   "link": "https://www.cnbc.com/2026/12/30/us-cuba-attack-trump-un.html",
-   "ts": "2026-12-30T14:07:04+08:00",
-   "hit": false
-  },
-  {
-   "source": "CNBC",
-   "title": "From diamonds to wine, luxury investments are in a downturn — but 'emotional dividends' are paying out",
-   "link": "https://www.cnbc.com/2026/12/30/luxury-collectibles-investment-emotional-yield.html",
-   "ts": "2026-12-30T14:00:01+08:00",
-   "hit": false
-  },
-  {
-   "source": "CNBC",
-   "title": "Stock futures slightly higher as Santa rally wavers, traders brace for Fed minutes: Live updates",
-   "link": "https://www.cnbc.com/2026/12/29/stock-market-today-live-updates.html",
-   "ts": "2026-12-30T13:31:38+08:00",
-   "hit": true
-  },
-  {
-   "source": "CNBC",
-   "title": "China's stock market is headed for its worst year since 2022. Here’s what to expect in 2027",
-   "link": "https://www.cnbc.com/2026/12/30/china-stock-slump-ai-2027.html",
-   "ts": "2026-12-30T12:51:27+08:00",
-   "hit": false
-  },
-  {
-   "source": "CNBC",
-   "title": "Claude Desktop privacy backlash tests Anthropic’s safety pitch",
-   "link": "https://www.cnbc.com/2026/12/30/anthropic-claude-privacy-backlash.html",
-   "ts": "2026-12-30T12:37:33+08:00",
-   "hit": false
-  },
-  {
-   "source": "CNBC",
-   "title": "Trump was briefed on Israeli intelligence asserting a Cuba drone threat: Reuters",
-   "link": "https://www.cnbc.com/2026/12/29/trump-briefed-israeli-intelligence-cuba-drone-threat.html",
-   "ts": "2026-12-30T06:58:16+08:00",
    "hit": false
   },
   {
@@ -2779,10 +2788,24 @@
   },
   {
    "source": "CNBC",
+   "title": "What Trump’s Cuba strike could mean for China’s Taiwan plans",
+   "link": "https://www.cnbc.com/2026/12/29/trump-cuba-china-taiwan.html",
+   "ts": "2026-12-30T05:31:47+08:00",
+   "hit": true
+  },
+  {
+   "source": "CNBC",
    "title": "Google says attacker stole code of Gemini AI models in cyber breach",
    "link": "https://www.cnbc.com/2026/12/29/google-says-attacker-stole-code-of-gemini-ai-models-in-cyber-breach.html",
    "ts": "2026-12-30T05:08:46+08:00",
    "hit": true
+  },
+  {
+   "source": "CNBC",
+   "title": "The Saver’s Match starts in 2027. Here's who can get up to $1,000 for retirement",
+   "link": "https://www.cnbc.com/2026/12/29/savers-match-2027-eligibility.html",
+   "ts": "2026-12-30T02:28:32+08:00",
+   "hit": false
   },
   {
    "source": "CNBC",
@@ -2803,34 +2826,6 @@
    "title": "Cyber stocks are up on Alphabet's AI breach — plus, our next moves on Anthropic, SpaceX",
    "link": "https://www.cnbc.com/investingclub/2026/12/29/cyber-stocks-up-on-alphabet-ai-breach-next-moves-on-anthropic-spacex.html",
    "ts": "2026-12-30T00:16:00+08:00",
-   "hit": true
-  },
-  {
-   "source": "CNBC",
-   "title": "2026 was a pivotal year for prediction markets. What awaits them in 2027",
-   "link": "https://www.cnbc.com/2026/12/29/what-2027-has-in-store-for-prediction-markets.html",
-   "ts": "2026-12-29T22:51:07+08:00",
-   "hit": false
-  },
-  {
-   "source": "CNBC",
-   "title": "BTIG slashes Coinbase share price target 29%, citing security concerns and weak crypto prices",
-   "link": "https://www.cnbc.com/2026/12/29/btig-slashes-coinbase-share-price-target-29percent-citing-security-concerns-.html",
-   "ts": "2026-12-29T21:40:11+08:00",
-   "hit": false
-  },
-  {
-   "source": "CNBC",
-   "title": "China reportedly scoops up U.S. soybeans, nears 25-million-ton purchase target",
-   "link": "https://www.cnbc.com/2026/12/29/china-reportedly-scoops-up-us-soybeans-nears-25-million-ton-purchase-target.html",
-   "ts": "2026-12-29T20:53:48+08:00",
-   "hit": false
-  },
-  {
-   "source": "CNBC",
-   "title": "Amazon, Meta, Shopify: A look at some of Wall Street analysts' favorite stocks heading into 2027",
-   "link": "https://www.cnbc.com/2026/12/29/2027-stock-picks-amazon-meta-navan-and-shopify.html",
-   "ts": "2026-12-29T19:42:01+08:00",
    "hit": true
   }
  ],
